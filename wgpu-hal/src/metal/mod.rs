@@ -44,16 +44,16 @@ use objc2::{
     rc::{autoreleasepool, Retained},
     runtime::ProtocolObject,
 };
-use objc2_foundation::ns_string;
+use objc2_foundation::{ns_string, NSRange, NSString};
 use objc2_metal::{
     MTLAccelerationStructure, MTLAccelerationStructureCommandEncoder, MTLArgumentBuffersTier,
-    MTLBlitCommandEncoder, MTLBuffer, MTLCommandBuffer, MTLCommandBufferStatus, MTLCommandQueue,
-    MTLComputeCommandEncoder, MTLComputePipelineState, MTLCounterSampleBuffer, MTLCullMode,
-    MTLDepthClipMode, MTLDepthStencilState, MTLDevice, MTLDrawable, MTLIndexType,
-    MTLLanguageVersion, MTLLibrary, MTLPrimitiveType, MTLReadWriteTextureTier,
-    MTLRenderCommandEncoder, MTLRenderPipelineState, MTLRenderStages, MTLResource,
-    MTLResourceUsage, MTLSamplerState, MTLSharedEvent, MTLSize, MTLTexture, MTLTextureType,
-    MTLTriangleFillMode, MTLWinding,
+    MTLBlitCommandEncoder, MTLBuffer, MTLCommandBuffer, MTLCommandBufferError,
+    MTLCommandBufferStatus, MTLCommandEncoder, MTLCommandQueue, MTLComputeCommandEncoder,
+    MTLComputePipelineState, MTLCounterSampleBuffer, MTLCullMode, MTLDepthClipMode,
+    MTLDepthStencilState, MTLDevice, MTLDrawable, MTLIndexType, MTLLanguageVersion, MTLLibrary,
+    MTLPrimitiveType, MTLReadWriteTextureTier, MTLRenderCommandEncoder, MTLRenderPipelineState,
+    MTLRenderStages, MTLResource, MTLResourceUsage, MTLSamplerState, MTLSharedEvent, MTLSize,
+    MTLTexture, MTLTextureType, MTLTriangleFillMode, MTLWinding,
 };
 use objc2_quartz_core::CAMetalLayer;
 use parking_lot::{Condvar, Mutex, RwLock};
@@ -400,12 +400,37 @@ struct AdapterShared {
     private_texture_format_caps: PrivateTextureFormatCapabilities,
     settings: Settings,
     presentation_timer: time::PresentationTimer,
+    empty_timestamp_compute_pipeline:
+        OnceLock<Result<Retained<ProtocolObject<dyn MTLComputePipelineState>>, crate::DeviceError>>,
 }
 
 #[cfg(send_sync)]
 static_assertions::assert_impl_all!(AdapterShared: Send, Sync);
 
 impl AdapterShared {
+    fn empty_timestamp_compute_pipeline(
+        &self,
+    ) -> Result<&Retained<ProtocolObject<dyn MTLComputePipelineState>>, crate::DeviceError> {
+        self.empty_timestamp_compute_pipeline
+            .get_or_init(|| autoreleasepool(|_| {
+                let library = self.device.newLibraryWithSource_options_error(
+                    ns_string!("#include <metal_stdlib>\nkernel void wgpu_empty_timestamp_compute() {}"),
+                    None,
+                ).map_err(|error| {
+                    log::error!("metal: empty timestamp compute library: {error}");
+                    crate::DeviceError::Unexpected
+                })?;
+                let function = library.newFunctionWithName(ns_string!("wgpu_empty_timestamp_compute"))
+                    .ok_or(crate::DeviceError::Unexpected)?;
+                self.device.newComputePipelineStateWithFunction_error(&function)
+                    .map_err(|error| {
+                        log::error!("metal: empty timestamp compute pipeline: {error}");
+                        crate::DeviceError::Unexpected
+                    })
+            }))
+            .as_ref().map_err(Clone::clone)
+    }
+
     fn new(
         device: Retained<ProtocolObject<dyn MTLDevice>>,
         capabilities_query: &CapabilitiesQuery,
@@ -422,6 +447,7 @@ impl AdapterShared {
             device,
             settings: Settings::default(),
             presentation_timer: time::PresentationTimer::new(),
+            empty_timestamp_compute_pipeline: OnceLock::new(),
         }
     }
 
@@ -631,6 +657,92 @@ pub struct QueueShared {
     relay: OnceLock<Relay>,
 }
 
+fn record_async_device_error(slot: &Mutex<Option<crate::DeviceError>>, error: crate::DeviceError) {
+    let mut stored = slot.lock();
+    if stored.is_none() {
+        *stored = Some(error);
+    }
+}
+
+fn command_buffer_device_error(
+    command_buffer: &ProtocolObject<dyn MTLCommandBuffer>,
+) -> crate::DeviceError {
+    let Some(error) = command_buffer.error() else {
+        return crate::DeviceError::Unexpected;
+    };
+    let code = MTLCommandBufferError(error.code() as usize);
+    if code == MTLCommandBufferError::OutOfMemory {
+        crate::DeviceError::OutOfMemory
+    } else if code == MTLCommandBufferError::Timeout
+        || code == MTLCommandBufferError::PageFault
+        || code == MTLCommandBufferError::AccessRevoked
+        || code == MTLCommandBufferError::NotPermitted
+        || code == MTLCommandBufferError::DeviceRemoved
+    {
+        crate::DeviceError::Lost
+    } else {
+        crate::DeviceError::Unexpected
+    }
+}
+
+fn commit_deferred_timestamp_resolve(
+    completed_predecessor: NonNull<ProtocolObject<dyn MTLCommandBuffer>>,
+    resolve: &DeferredTimestampResolve,
+    queue_shared: &QueueShared,
+    async_device_error: &Mutex<Option<crate::DeviceError>>,
+) {
+    autoreleasepool(|_| {
+        // SAFETY: Metal owns the command buffer for the duration of its completion callback.
+        let completed_predecessor = unsafe { completed_predecessor.as_ref() };
+        if completed_predecessor.status() != MTLCommandBufferStatus::Completed {
+            let error = if completed_predecessor.status() == MTLCommandBufferStatus::Error {
+                command_buffer_device_error(completed_predecessor)
+            } else {
+                crate::DeviceError::Unexpected
+            };
+            log::error!(
+                "metal: timestamp sampling predecessor failed: {:?}",
+                completed_predecessor.error()
+            );
+            record_async_device_error(async_device_error, error);
+            resolve.blit.endEncoding();
+            resolve.ended.store(true, atomic::Ordering::Release);
+            resolve.raw.commit();
+            let previous = queue_shared
+                .command_buffer_created_not_submitted
+                .fetch_sub(1, atomic::Ordering::AcqRel);
+            debug_assert!(previous > 0);
+            return;
+        }
+        for group in &resolve.debug_groups {
+            resolve.blit.pushDebugGroup(group);
+        }
+        unsafe {
+            resolve
+                .blit
+                .resolveCounters_inRange_destinationBuffer_destinationOffset(
+                    &resolve.sample_buffer,
+                    NSRange::new(
+                        resolve.range.start as usize,
+                        (resolve.range.end - resolve.range.start) as usize,
+                    ),
+                    &resolve.destination,
+                    resolve.offset as usize,
+                )
+        };
+        for _ in &resolve.debug_groups {
+            resolve.blit.popDebugGroup();
+        }
+        resolve.blit.endEncoding();
+        resolve.ended.store(true, atomic::Ordering::Release);
+        resolve.raw.commit();
+        let previous = queue_shared
+            .command_buffer_created_not_submitted
+            .fetch_sub(1, atomic::Ordering::AcqRel);
+        debug_assert!(previous > 0);
+    });
+}
+
 #[derive(Debug)]
 pub struct Device {
     shared: Arc<AdapterShared>,
@@ -685,6 +797,10 @@ impl crate::Queue for Queue {
         (signal_fence, signal_value): (&Fence, crate::FenceValue),
     ) -> Result<(), crate::DeviceError> {
         autoreleasepool(|_| {
+            if let Some(error) = signal_fence.device_error() {
+                return Err(error);
+            }
+            let submission_error = Arc::clone(&signal_fence.async_device_error);
             // Drain caller-staged waits onto a dedicated command buffer
             // committed before the user CBs.
             //
@@ -736,22 +852,49 @@ impl crate::Queue for Queue {
 
             let extra_command_buffer = {
                 let fence_sync = Arc::clone(&signal_fence.sync);
+                let async_device_error = Arc::clone(&submission_error);
+                let raw = match command_buffers.last() {
+                    Some(&cmd_buf) => cmd_buf.final_raw().clone(),
+                    None => self
+                        .shared
+                        .raw
+                        .commandBufferWithUnretainedReferences()
+                        .ok_or(crate::DeviceError::OutOfMemory)?,
+                };
+                let mut submission_buffers: Vec<_> = command_buffers
+                    .iter()
+                    .flat_map(|cb| cb.segments.iter().map(|segment| segment.raw().clone()))
+                    .collect();
+                if command_buffers.is_empty() {
+                    submission_buffers.push(raw.clone());
+                }
                 let block = block2::RcBlock::new(move |_cmd_buf| {
-                    *fence_sync.0.lock() = signal_value;
+                    let mut succeeded = true;
+                    for cb in &submission_buffers {
+                        match cb.status() {
+                            MTLCommandBufferStatus::Completed => {}
+                            MTLCommandBufferStatus::Error => {
+                                succeeded = false;
+                                record_async_device_error(
+                                    &async_device_error,
+                                    command_buffer_device_error(cb),
+                                );
+                            }
+                            _ => {
+                                succeeded = false;
+                                record_async_device_error(
+                                    &async_device_error,
+                                    crate::DeviceError::Unexpected,
+                                );
+                            }
+                        }
+                    }
+                    let mut completed = fence_sync.0.lock();
+                    if succeeded {
+                        *completed = (*completed).max(signal_value);
+                    }
                     fence_sync.1.notify_all();
                 });
-
-                let raw = match command_buffers.last() {
-                    Some(&cmd_buf) => cmd_buf.raw.clone(),
-                    None => {
-                        // We do not bother adjusting `command_buffer_created_not_submitted`
-                        // because we immediately commit this buffer.
-                        self.shared
-                            .raw
-                            .commandBufferWithUnretainedReferences()
-                            .ok_or(crate::DeviceError::Lost)?
-                    }
-                };
                 raw.setLabel(Some(ns_string!("(wgpu internal) Signal")));
                 unsafe { raw.addCompletedHandler(block2::RcBlock::as_ptr(&block)) };
 
@@ -781,16 +924,66 @@ impl crate::Queue for Queue {
                 }
             };
 
+            let has_deferred_timestamp_resolve = command_buffers.iter().any(|command_buffer| {
+                command_buffer.segments.iter().any(|segment| {
+                    matches!(segment, CommandBufferSegment::DeferredTimestampResolve(_))
+                })
+            });
+
+            if has_deferred_timestamp_resolve {
+                // Reserve the complete execution order before committing anything. In
+                // particular, this prevents already-committed continuation buffers from
+                // overtaking a timestamp resolve whose commit is deliberately gated on sampling
+                // completion.
+                for cmd_buffer in command_buffers {
+                    for segment in &cmd_buffer.segments {
+                        segment.raw().enqueue();
+                    }
+                }
+            }
+
+            // Attach every gate before committing a predecessor: an empty predecessor may
+            // otherwise complete before its resolve handler exists.
             for cmd_buffer in command_buffers {
-                cmd_buffer.raw.commit();
-                // One command buffer per `end_encoding` call moves from the
-                // "created but not yet submitted" bucket into the submitted
-                // set, so update the counter.
-                let previous = self
-                    .shared
-                    .command_buffer_created_not_submitted
-                    .fetch_sub(1, atomic::Ordering::AcqRel);
-                debug_assert!(previous > 0);
+                for segment in &cmd_buffer.segments {
+                    if let CommandBufferSegment::DeferredTimestampResolve(resolve) = segment {
+                        let sampling_predecessor = resolve.predecessor.clone();
+                        let resolve = Arc::clone(resolve);
+                        let queue_shared = Arc::clone(&self.shared);
+                        let async_device_error = Arc::clone(&submission_error);
+                        let block = block2::RcBlock::new(
+                            move |completed_predecessor: NonNull<
+                                ProtocolObject<dyn MTLCommandBuffer>,
+                            >| {
+                                commit_deferred_timestamp_resolve(
+                                    completed_predecessor,
+                                    &resolve,
+                                    &queue_shared,
+                                    &async_device_error,
+                                );
+                            },
+                        );
+                        unsafe {
+                            sampling_predecessor
+                                .addCompletedHandler(block2::RcBlock::as_ptr(&block))
+                        };
+                    }
+                }
+            }
+
+            for cmd_buffer in command_buffers {
+                let was_submitted = cmd_buffer.submitted.swap(true, atomic::Ordering::AcqRel);
+                debug_assert!(!was_submitted);
+                for segment in &cmd_buffer.segments {
+                    if let CommandBufferSegment::Commands(raw) = segment {
+                        raw.commit();
+                        let previous = self
+                            .shared
+                            .command_buffer_created_not_submitted
+                            .fetch_sub(1, atomic::Ordering::AcqRel);
+                        debug_assert!(previous > 0);
+                    }
+                }
             }
 
             if let Some(raw) = extra_command_buffer {
@@ -1252,6 +1445,7 @@ unsafe impl Sync for QuerySet {}
 
 #[derive(Debug)]
 pub struct Fence {
+    async_device_error: Arc<Mutex<Option<crate::DeviceError>>>,
     sync: Arc<(Mutex<crate::FenceValue>, Condvar)>,
     /// The pending fence values have to be ascending.
     pending_command_buffers: RwLock<Vec<PendingCommandBuffer>>,
@@ -1269,18 +1463,11 @@ unsafe impl Send for Fence {}
 unsafe impl Sync for Fence {}
 
 impl Fence {
+    fn device_error(&self) -> Option<crate::DeviceError> {
+        self.async_device_error.lock().clone()
+    }
     fn get_latest(&self) -> crate::FenceValue {
-        let mut max_value = *self.sync.0.lock();
-        let pending_command_buffers = self.pending_command_buffers.read();
-        for &(value, ref cmd_buf) in pending_command_buffers.iter() {
-            match cmd_buf.status() {
-                MTLCommandBufferStatus::Completed | MTLCommandBufferStatus::Error => {
-                    max_value = value;
-                }
-                _ => {}
-            }
-        }
-        max_value
+        *self.sync.0.lock()
     }
 
     fn maintain(&self) {
@@ -1315,6 +1502,7 @@ struct CommandState {
         Option<Retained<ProtocolObject<dyn MTLAccelerationStructureCommandEncoder>>>,
     render: Option<Retained<ProtocolObject<dyn MTLRenderCommandEncoder>>>,
     compute: Option<Retained<ProtocolObject<dyn MTLComputeCommandEncoder>>>,
+    compute_needs_timestamp_work: bool,
     raw_primitive_type: MTLPrimitiveType,
     index: Option<IndexState>,
     stage_infos: MultiStageData<PipelineStageInfo>,
@@ -1354,6 +1542,9 @@ pub struct CommandEncoder {
     shared: Arc<AdapterShared>,
     queue_shared: Arc<QueueShared>,
     raw_cmd_buf: Option<Retained<ProtocolObject<dyn MTLCommandBuffer>>>,
+    completed_segments: Vec<CommandBufferSegment>,
+    recording_error: Option<crate::DeviceError>,
+    debug_marker_stack: Vec<String>,
     state: CommandState,
     temp: Temp,
     counters: Arc<wgt::HalCounters>,
@@ -1372,14 +1563,67 @@ unsafe impl Sync for CommandEncoder {}
 
 #[derive(Debug)]
 pub struct CommandBuffer {
-    raw: Retained<ProtocolObject<dyn MTLCommandBuffer>>,
+    segments: Vec<CommandBufferSegment>,
     queue_shared: Arc<QueueShared>,
+    submitted: atomic::AtomicBool,
 }
 
 impl crate::DynCommandBuffer for CommandBuffer {}
 
 unsafe impl Send for CommandBuffer {}
 unsafe impl Sync for CommandBuffer {}
+
+#[derive(Debug)]
+enum CommandBufferSegment {
+    Commands(Retained<ProtocolObject<dyn MTLCommandBuffer>>),
+    DeferredTimestampResolve(Arc<DeferredTimestampResolve>),
+}
+
+#[derive(Debug)]
+struct DeferredTimestampResolve {
+    predecessor: Retained<ProtocolObject<dyn MTLCommandBuffer>>,
+    raw: Retained<ProtocolObject<dyn MTLCommandBuffer>>,
+    blit: Retained<ProtocolObject<dyn MTLBlitCommandEncoder>>,
+    sample_buffer: Retained<ProtocolObject<dyn MTLCounterSampleBuffer>>,
+    range: ops::Range<u32>,
+    destination: Retained<ProtocolObject<dyn MTLBuffer>>,
+    offset: wgt::BufferAddress,
+    debug_groups: Vec<Retained<NSString>>,
+    ended: atomic::AtomicBool,
+}
+
+impl Drop for DeferredTimestampResolve {
+    fn drop(&mut self) {
+        if !self.ended.load(atomic::Ordering::Acquire) {
+            self.blit.endEncoding();
+        }
+    }
+}
+
+impl CommandBufferSegment {
+    fn raw(&self) -> &Retained<ProtocolObject<dyn MTLCommandBuffer>> {
+        match self {
+            Self::Commands(raw) => raw,
+            Self::DeferredTimestampResolve(resolve) => &resolve.raw,
+        }
+    }
+}
+
+impl CommandBuffer {
+    fn first_raw(&self) -> &Retained<ProtocolObject<dyn MTLCommandBuffer>> {
+        self.segments
+            .first()
+            .expect("a Metal command buffer must contain a segment")
+            .raw()
+    }
+
+    fn final_raw(&self) -> &Retained<ProtocolObject<dyn MTLCommandBuffer>> {
+        match self.segments.last() {
+            Some(CommandBufferSegment::Commands(raw)) => raw,
+            _ => unreachable!("a Metal command buffer must end in a commands segment"),
+        }
+    }
+}
 
 #[derive(Debug)]
 pub struct PipelineCache;

@@ -773,6 +773,9 @@ impl crate::Device for super::Device {
             shared: Arc::clone(&self.shared),
             queue_shared: Arc::clone(&desc.queue.shared),
             raw_cmd_buf: None,
+            completed_segments: Vec::new(),
+            recording_error: None,
+            debug_marker_stack: Vec::new(),
             state: super::CommandState::default(),
             temp: super::Temp::default(),
             counters: Arc::clone(&self.counters),
@@ -2002,6 +2005,7 @@ impl crate::Device for super::Device {
         };
         Ok(super::Fence {
             sync: Arc::new((Mutex::new(0), Condvar::new())),
+            async_device_error: Arc::new(Mutex::new(None)),
             pending_command_buffers: RwLock::new(Vec::new()),
             shared_event,
         })
@@ -2012,6 +2016,9 @@ impl crate::Device for super::Device {
     }
 
     unsafe fn get_fence_value(&self, fence: &super::Fence) -> DeviceResult<crate::FenceValue> {
+        if let Some(error) = fence.device_error() {
+            return Err(error);
+        }
         Ok(fence.get_latest())
     }
     unsafe fn wait(
@@ -2020,6 +2027,9 @@ impl crate::Device for super::Device {
         wait_value: crate::FenceValue,
         timeout: Option<core::time::Duration>,
     ) -> DeviceResult<bool> {
+        if let Some(error) = fence.device_error() {
+            return Err(error);
+        }
         let (ref mutex, ref condvar) = *fence.sync;
         let mut lock = mutex.lock();
 
@@ -2039,14 +2049,26 @@ impl crate::Device for super::Device {
         }
 
         if let Some(timeout) = timeout {
-            let result = condvar.wait_while_for(&mut lock, |value| *value < wait_value, timeout);
+            let result = condvar.wait_while_for(
+                &mut lock,
+                |value| *value < wait_value && fence.device_error().is_none(),
+                timeout,
+            );
             if result.timed_out() {
+                if let Some(error) = fence.device_error() {
+                    return Err(error);
+                }
                 return Ok(*lock >= wait_value);
             }
         } else {
-            condvar.wait_while(&mut lock, |value| *value < wait_value);
+            condvar.wait_while(&mut lock, |value| {
+                *value < wait_value && fence.device_error().is_none()
+            });
         }
 
+        if let Some(error) = fence.device_error() {
+            return Err(error);
+        }
         Ok(true)
     }
 
