@@ -1,13 +1,14 @@
 use objc2::{
+    available,
     rc::{autoreleasepool, Retained},
     runtime::ProtocolObject,
 };
 use objc2_foundation::{NSRange, NSString, NSUInteger};
 use objc2_metal::{
     MTLAccelerationStructure, MTLAccelerationStructureCommandEncoder, MTLBlitCommandEncoder,
-    MTLBlitPassDescriptor, MTLBuffer, MTLCommandBuffer, MTLCommandBufferStatus, MTLCommandEncoder,
-    MTLCommandQueue, MTLComputeCommandEncoder, MTLComputePassDescriptor, MTLCounterDontSample,
-    MTLDevice, MTLLoadAction, MTLPrimitiveType, MTLRenderCommandEncoder, MTLRenderPassDescriptor,
+    MTLBlitPassDescriptor, MTLBuffer, MTLCommandBuffer, MTLCommandEncoder, MTLCommandQueue,
+    MTLComputeCommandEncoder, MTLComputePassDescriptor, MTLCounterDontSample, MTLDevice,
+    MTLLoadAction, MTLPrimitiveType, MTLRenderCommandEncoder, MTLRenderPassDescriptor,
     MTLResidencySet, MTLResidencySetDescriptor, MTLSamplerState, MTLScissorRect, MTLSize,
     MTLStoreAction, MTLTexture, MTLVertexAmplificationViewMapping, MTLViewport,
     MTLVisibilityResultMode,
@@ -15,7 +16,7 @@ use objc2_metal::{
 
 use super::{
     adapter::{self, MAX_BUFFERS},
-    conv, TimestampQuerySupport,
+    conv, CommandBufferSegment, TimestampQuerySupport,
 };
 use crate::CommandEncoder as _;
 use alloc::{
@@ -29,6 +30,18 @@ use smallvec::SmallVec;
 // has to match `Temp::binding_sizes`
 const WORD_SIZE: usize = 4;
 
+fn buffer_copy_row_stride(copy: &crate::BufferTextureCopy, format: wgt::TextureFormat) -> u64 {
+    // WebGPU permits omitted row pitch for one-row copies. Metal still needs a
+    // physical row stride; zero can discard the buffer offset on macOS 26.
+    copy.buffer_layout.bytes_per_row.unwrap_or_else(|| {
+        let block_width = format.block_dimensions().0;
+        let block_size = format
+            .block_copy_size(Some(copy.texture_base.aspect.map()))
+            .unwrap();
+        copy.size.width.div_ceil(block_width) * block_size
+    }) as u64
+}
+
 impl Default for super::CommandState {
     fn default() -> Self {
         Self {
@@ -36,6 +49,7 @@ impl Default for super::CommandState {
             acceleration_structure_builder: None,
             render: None,
             compute: None,
+            compute_needs_timestamp_work: false,
             raw_primitive_type: MTLPrimitiveType::Point,
             index: None,
             stage_infos: Default::default(),
@@ -155,6 +169,143 @@ impl Encoder<'_> {
 impl super::CommandEncoder {
     pub fn raw_command_buffer(&self) -> Option<&ProtocolObject<dyn MTLCommandBuffer>> {
         self.raw_cmd_buf.as_deref()
+    }
+
+    fn create_raw_command_buffer(
+        &self,
+        label: Option<&NSString>,
+    ) -> Result<Retained<ProtocolObject<dyn MTLCommandBuffer>>, crate::DeviceError> {
+        let previous = self
+            .queue_shared
+            .command_buffer_created_not_submitted
+            .fetch_add(1, atomic::Ordering::AcqRel);
+        if previous >= adapter::MAX_COMMAND_BUFFERS {
+            self.queue_shared
+                .command_buffer_created_not_submitted
+                .fetch_sub(1, atomic::Ordering::AcqRel);
+            let current = previous + 1;
+            log::warn!(
+                "metal: refusing to create new command buffer; {current} outstanding command \
+                 buffers exceeds the limit of {}. Treating this as device lost. \
+                 Ensure command encoders are submitted or dropped rather than kept alive \
+                 to avoid exhausting Metal's command buffer budget.",
+                adapter::MAX_COMMAND_BUFFERS
+            );
+            return Err(crate::DeviceError::Lost);
+        }
+
+        let queue = &self.queue_shared.raw;
+        let retain_references = self.shared.settings.retain_command_buffer_references;
+        let raw = autoreleasepool(move |_| {
+            let raw = if retain_references {
+                queue.commandBuffer()
+            } else {
+                queue.commandBufferWithUnretainedReferences()
+            };
+            if let Some(raw) = raw.as_ref() {
+                raw.setLabel(label);
+            }
+            raw
+        });
+        match raw {
+            Some(raw) => Ok(raw),
+            None => {
+                let previous = self
+                    .queue_shared
+                    .command_buffer_created_not_submitted
+                    .fetch_sub(1, atomic::Ordering::AcqRel);
+                debug_assert!(previous > 0);
+                Err(crate::DeviceError::OutOfMemory)
+            }
+        }
+    }
+
+    fn release_unsubmitted_command_buffer(&self) {
+        let previous = self
+            .queue_shared
+            .command_buffer_created_not_submitted
+            .fetch_sub(1, atomic::Ordering::AcqRel);
+        debug_assert!(previous > 0);
+    }
+
+    fn defer_timestamp_resolve(
+        &mut self,
+        set: &super::QuerySet,
+        range: Range<u32>,
+        buffer: &super::Buffer,
+        offset: wgt::BufferAddress,
+    ) -> Result<(), crate::DeviceError> {
+        let Some(sample_buffer) = set.counter_sample_buffer.as_ref().cloned() else {
+            return Err(crate::DeviceError::Unexpected);
+        };
+        if self.raw_cmd_buf.is_none() {
+            return Err(crate::DeviceError::Unexpected);
+        }
+
+        let resolve_label = NSString::from_str("(wgpu internal) Timestamp resolve");
+        let resolve_raw = self.create_raw_command_buffer(Some(&resolve_label))?;
+        let Some(resolve_blit) = resolve_raw.blitCommandEncoder() else {
+            self.release_unsubmitted_command_buffer();
+            return Err(crate::DeviceError::OutOfMemory);
+        };
+
+        let continuation_label =
+            NSString::from_str("(wgpu internal) Timestamp resolve continuation");
+        let continuation = match self.create_raw_command_buffer(Some(&continuation_label)) {
+            Ok(continuation) => continuation,
+            Err(error) => {
+                resolve_blit.endEncoding();
+                self.release_unsubmitted_command_buffer();
+                return Err(error);
+            }
+        };
+
+        self.leave_blit();
+        self.leave_acceleration_structure_builder();
+        self.close_debug_groups_on_current_buffer();
+        let Some(predecessor) = self.raw_cmd_buf.take() else {
+            resolve_blit.endEncoding();
+            self.release_unsubmitted_command_buffer();
+            self.release_unsubmitted_command_buffer();
+            return Err(crate::DeviceError::Unexpected);
+        };
+        self.completed_segments
+            .push(CommandBufferSegment::Commands(predecessor.clone()));
+        self.completed_segments
+            .push(CommandBufferSegment::DeferredTimestampResolve(Arc::new(
+                super::DeferredTimestampResolve {
+                    predecessor,
+                    raw: resolve_raw,
+                    blit: resolve_blit,
+                    sample_buffer,
+                    range,
+                    destination: buffer.raw.clone(),
+                    offset,
+                    debug_groups: self
+                        .debug_marker_stack
+                        .iter()
+                        .map(|group| NSString::from_str(group))
+                        .collect(),
+                    ended: atomic::AtomicBool::new(false),
+                },
+            )));
+        self.raw_cmd_buf = Some(continuation);
+        self.reopen_debug_groups_on_current_buffer();
+        Ok(())
+    }
+
+    fn close_debug_groups_on_current_buffer(&self) {
+        let raw = self.raw_cmd_buf.as_ref().unwrap();
+        for _ in &self.debug_marker_stack {
+            raw.popDebugGroup();
+        }
+    }
+
+    fn reopen_debug_groups_on_current_buffer(&self) {
+        let raw = self.raw_cmd_buf.as_ref().unwrap();
+        for group in &self.debug_marker_stack {
+            raw.pushDebugGroup(&NSString::from_str(group));
+        }
     }
 
     fn enter_blit(&mut self) -> Retained<ProtocolObject<dyn MTLBlitCommandEncoder>> {
@@ -477,56 +628,17 @@ impl crate::CommandEncoder for super::CommandEncoder {
     type A = super::Api;
 
     unsafe fn begin_encoding(&mut self, label: crate::Label) -> Result<(), crate::DeviceError> {
-        let queue = &self.queue_shared.raw;
-        let retain_references = self.shared.settings.retain_command_buffer_references;
-        let relay = self.queue_shared.relay.get();
-
-        // Guard against exhausting Metal's command buffer budget. Use the hard
-        // limit (`MAX_COMMAND_BUFFERS`) so we fail before Metal can hang inside
-        // `new_command_buffer`.
-        let previous = self
-            .queue_shared
-            .command_buffer_created_not_submitted
-            .fetch_add(1, atomic::Ordering::AcqRel);
-        if previous >= adapter::MAX_COMMAND_BUFFERS {
-            let current = previous + 1;
-            log::warn!(
-                "metal: refusing to create new command buffer; {current} outstanding command \
-                 buffers exceeds the limit of {}. Treating this as device lost. \
-                 Ensure command encoders are submitted or dropped rather than kept alive \
-                 to avoid exhausting Metal's command buffer budget.",
-                adapter::MAX_COMMAND_BUFFERS
-            );
-            return Err(crate::DeviceError::Lost);
-        }
-
-        let raw = autoreleasepool(move |_| {
-            let cmd_buf_ref = if retain_references {
-                queue.commandBuffer()
-            } else {
-                queue.commandBufferWithUnretainedReferences()
-            }
-            .unwrap();
-            if let Some(label) = label {
-                cmd_buf_ref.setLabel(Some(&NSString::from_str(label)));
-            }
-            // If strict event sync is enabled on this queue, gate the
-            // CB on the relay event at the value the next submit will
-            // signal. The CB pauses at the start until the relay fires.
-            if let Some(relay) = relay {
-                let expected = relay.next_release_value.load(atomic::Ordering::Acquire);
-                cmd_buf_ref.encodeWaitForEvent_value(relay.event.as_ref(), expected);
-            }
-            cmd_buf_ref.to_owned()
-        });
-
-        // Queries should either be closed out, or cleared in `discard_encoding`.
-        // This assertion is here mainly to facilitate comparison with the other
-        // backends, which clear in `begin_encoding` rather than `discard_encoding`.
+        debug_assert!(self.completed_segments.is_empty());
         debug_assert!(self.state.pending_timer_queries.is_empty());
-
+        self.recording_error = None;
+        self.debug_marker_stack.clear();
+        let label = label.map(NSString::from_str);
+        let raw = self.create_raw_command_buffer(label.as_deref())?;
+        if let Some(relay) = self.queue_shared.relay.get() {
+            let expected = relay.next_release_value.load(atomic::Ordering::Acquire);
+            raw.encodeWaitForEvent_value(relay.event.as_ref(), expected);
+        }
         self.raw_cmd_buf = Some(raw);
-
         Ok(())
     }
 
@@ -542,11 +654,16 @@ impl crate::CommandEncoder for super::CommandEncoder {
             encoder.endEncoding();
         }
         self.state.pending_timer_queries.clear();
-        let had_command_buffer = self.raw_cmd_buf.is_some();
+        self.state.compute_needs_timestamp_work = false;
+        let command_buffer_count =
+            self.completed_segments.len() + usize::from(self.raw_cmd_buf.is_some());
+        self.completed_segments.clear();
+        self.recording_error = None;
+        self.debug_marker_stack.clear();
         // Clear the Option first so the underlying `metal::CommandBuffer` is
         // dropped before we update the counter.
         self.raw_cmd_buf = None;
-        if had_command_buffer {
+        for _ in 0..command_buffer_count {
             self.queue_shared
                 .command_buffer_created_not_submitted
                 .fetch_sub(1, atomic::Ordering::AcqRel);
@@ -554,6 +671,11 @@ impl crate::CommandEncoder for super::CommandEncoder {
     }
 
     unsafe fn end_encoding(&mut self) -> Result<super::CommandBuffer, crate::DeviceError> {
+        if let Some(error) = self.recording_error.take() {
+            unsafe { self.discard_encoding() };
+            return Err(error);
+        }
+
         // Handle pending timer query if any.
         if !self.state.pending_timer_queries.is_empty() {
             self.leave_blit();
@@ -565,10 +687,16 @@ impl crate::CommandEncoder for super::CommandEncoder {
         debug_assert!(self.state.render.is_none());
         debug_assert!(self.state.compute.is_none());
         debug_assert!(self.state.pending_timer_queries.is_empty());
+        self.close_debug_groups_on_current_buffer();
+        self.debug_marker_stack.clear();
 
+        self.completed_segments.push(CommandBufferSegment::Commands(
+            self.raw_cmd_buf.take().unwrap(),
+        ));
         Ok(super::CommandBuffer {
-            raw: self.raw_cmd_buf.take().unwrap(),
+            segments: core::mem::take(&mut self.completed_segments),
             queue_shared: Arc::clone(&self.queue_shared),
+            submitted: atomic::AtomicBool::new(false),
         })
     }
 
@@ -576,7 +704,8 @@ impl crate::CommandEncoder for super::CommandEncoder {
     where
         I: Iterator<Item = super::CommandBuffer>,
     {
-        //do nothing
+        debug_assert!(self.debug_marker_stack.is_empty());
+        self.debug_marker_stack.clear();
     }
 
     unsafe fn transition_buffers<'a, T>(&mut self, _barriers: T)
@@ -676,7 +805,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
                 .texture_base
                 .max_copy_size(&dst.copy_size)
                 .min(&copy.size);
-            let bytes_per_row = copy.buffer_layout.bytes_per_row.unwrap_or(0) as u64;
+            let bytes_per_row = buffer_copy_row_stride(&copy, dst.format);
             let image_byte_stride = if extent.depth > 1 {
                 copy.buffer_layout
                     .rows_per_image
@@ -721,7 +850,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
                 .texture_base
                 .max_copy_size(&src.copy_size)
                 .min(&copy.size);
-            let bytes_per_row = copy.buffer_layout.bytes_per_row.unwrap_or(0) as u64;
+            let bytes_per_row = buffer_copy_row_stride(&copy, src.format);
             let bytes_per_image = copy
                 .buffer_layout
                 .rows_per_image
@@ -860,9 +989,9 @@ impl crate::CommandEncoder for super::CommandEncoder {
         offset: wgt::BufferAddress,
         _: wgt::BufferSize, // Metal doesn't support queries that are bigger than a single element are not supported
     ) {
-        let encoder = self.enter_blit();
         match set.ty {
             wgt::QueryType::Occlusion => {
+                let encoder = self.enter_blit();
                 let size = (range.end - range.start) as u64 * crate::QUERY_SIZE;
                 unsafe {
                     encoder.copyFromBuffer_sourceOffset_toBuffer_destinationOffset_size(
@@ -874,7 +1003,10 @@ impl crate::CommandEncoder for super::CommandEncoder {
                     )
                 };
             }
-            wgt::QueryType::Timestamp => {
+            wgt::QueryType::Timestamp
+                if !(cfg!(target_os = "macos") && available!(macos = 26.0)) =>
+            {
+                let encoder = self.enter_blit();
                 unsafe {
                     encoder.resolveCounters_inRange_destinationBuffer_destinationOffset(
                         set.counter_sample_buffer.as_ref().unwrap(),
@@ -883,6 +1015,16 @@ impl crate::CommandEncoder for super::CommandEncoder {
                         offset as usize,
                     )
                 };
+            }
+            wgt::QueryType::Timestamp => {
+                // Create every nullable Metal object while recording, where `end_encoding` can
+                // still return a `DeviceError`. Only the resolve command itself is deferred until
+                // the sampling predecessor has completed.
+                if self.recording_error.is_none() {
+                    if let Err(error) = self.defer_timestamp_resolve(set, range, buffer, offset) {
+                        self.recording_error = Some(error);
+                    }
+                }
             }
             wgt::QueryType::PipelineStatistics(_) => todo!(),
         }
@@ -1258,17 +1400,35 @@ impl crate::CommandEncoder for super::CommandEncoder {
         }
     }
     unsafe fn begin_debug_marker(&mut self, group_label: &str) {
-        if let Some(encoder) = self.active_encoder() {
+        if let Some(encoder) = &self.state.render {
             encoder.pushDebugGroup(&NSString::from_str(group_label));
-        } else if let Some(ref buf) = self.raw_cmd_buf {
+            return;
+        }
+        if let Some(encoder) = &self.state.compute {
+            encoder.pushDebugGroup(&NSString::from_str(group_label));
+            return;
+        }
+        self.leave_blit();
+        self.leave_acceleration_structure_builder();
+        if let Some(ref buf) = self.raw_cmd_buf {
             buf.pushDebugGroup(&NSString::from_str(group_label));
+            self.debug_marker_stack.push(group_label.into());
         }
     }
     unsafe fn end_debug_marker(&mut self) {
-        if let Some(encoder) = self.active_encoder() {
+        if let Some(encoder) = &self.state.render {
             encoder.popDebugGroup();
-        } else if let Some(ref buf) = self.raw_cmd_buf {
+            return;
+        }
+        if let Some(encoder) = &self.state.compute {
+            encoder.popDebugGroup();
+            return;
+        }
+        self.leave_blit();
+        self.leave_acceleration_structure_builder();
+        if let Some(ref buf) = self.raw_cmd_buf {
             buf.popDebugGroup();
+            self.debug_marker_stack.pop();
         }
     }
 
@@ -1684,6 +1844,9 @@ impl crate::CommandEncoder for super::CommandEncoder {
 
     unsafe fn begin_compute_pass(&mut self, desc: &crate::ComputePassDescriptor<super::QuerySet>) {
         self.begin_pass();
+        self.state.compute_needs_timestamp_work = cfg!(target_os = "macos")
+            && available!(macos = 26.0)
+            && (desc.timestamp_writes.is_some() || !self.state.pending_timer_queries.is_empty());
 
         debug_assert!(self.state.blit.is_none());
         debug_assert!(self.state.compute.is_none());
@@ -1756,7 +1919,26 @@ impl crate::CommandEncoder for super::CommandEncoder {
         });
     }
     unsafe fn end_compute_pass(&mut self) {
-        self.state.compute.take().unwrap().endEncoding();
+        let encoder = self.state.compute.take().unwrap();
+        if self.state.compute_needs_timestamp_work {
+            // Metal can omit sampling for an empty encoder. A side-effect-free
+            // kernel materializes its timestamp boundaries. Nonzero direct
+            // dispatches need no marker; indirect counts cannot be known here.
+            match self.shared.empty_timestamp_compute_pipeline() {
+                Ok(pipeline) => {
+                    encoder.setComputePipelineState(pipeline);
+                    let one = MTLSize {
+                        width: 1,
+                        height: 1,
+                        depth: 1,
+                    };
+                    encoder.dispatchThreadgroups_threadsPerThreadgroup(one, one);
+                }
+                Err(error) => self.recording_error = Some(error),
+            }
+        }
+        self.state.compute_needs_timestamp_work = false;
+        encoder.endEncoding();
     }
 
     unsafe fn set_compute_pipeline(&mut self, pipeline: &super::ComputePipeline) {
@@ -1804,6 +1986,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
 
     unsafe fn dispatch_workgroups(&mut self, count: [u32; 3]) {
         if count[0] > 0 && count[1] > 0 && count[2] > 0 {
+            self.state.compute_needs_timestamp_work = false;
             let encoder = self.state.compute.as_ref().unwrap();
             let raw_count = MTLSize {
                 width: count[0] as usize,
@@ -1901,14 +2084,16 @@ impl crate::CommandEncoder for super::CommandEncoder {
             return;
         };
         let desc = MTLResidencySetDescriptor::new();
-        desc.setLabel(first_command_buffer.raw.label().as_deref());
+        desc.setLabel(first_command_buffer.first_raw().label().as_deref());
         let residency_set = first_command_buffer
-            .raw
+            .first_raw()
             .device()
             .newResidencySetWithDescriptor_error(&desc)
             .unwrap();
         for command_buffer in command_buffers {
-            command_buffer.raw.useResidencySet(&residency_set);
+            for segment in &command_buffer.segments {
+                segment.raw().useResidencySet(&residency_set);
+            }
         }
         for dependency in dependencies {
             residency_set.addAllocation(ProtocolObject::from_ref(&*dependency.raw));
@@ -1962,18 +2147,14 @@ impl Drop for super::CommandEncoder {
 
 impl Drop for super::CommandBuffer {
     fn drop(&mut self) {
-        // `command_buffer_created_not_submitted` is usually decremented when the command
-        // buffer is submitted. But if we're dropping a command buffer that was never
-        // submitted, we need to decrement the count here.
-        let status = self.raw.status();
-        if status == MTLCommandBufferStatus::NotEnqueued
-            || status == MTLCommandBufferStatus::Enqueued
-        {
-            let previous = self
-                .queue_shared
-                .command_buffer_created_not_submitted
-                .fetch_sub(1, atomic::Ordering::AcqRel);
-            debug_assert!(previous > 0);
+        if !self.submitted.load(atomic::Ordering::Acquire) {
+            for _ in &self.segments {
+                let previous = self
+                    .queue_shared
+                    .command_buffer_created_not_submitted
+                    .fetch_sub(1, atomic::Ordering::AcqRel);
+                debug_assert!(previous > 0);
+            }
         }
     }
 }
