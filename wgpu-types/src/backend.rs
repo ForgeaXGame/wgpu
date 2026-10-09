@@ -441,7 +441,8 @@ impl Dx12AgilitySDKLoadFailure {
 ///
 /// wgpu loads the Agility SDK via the [Independent Devices API], which allows
 /// specifying the SDK path and version at runtime without requiring exported constants
-/// or developer mode. The [`sdk_version`](Self::sdk_version) must match the version of
+/// or developer mode for stable SDKs. Preview SDKs require Windows Developer Mode.
+/// The [`sdk_version`](Self::sdk_version) must match the version of
 /// the `D3D12Core.dll` in the provided path exactly, or loading will fail, irrespective of
 /// the OS's built-in runtime version.
 ///
@@ -480,6 +481,10 @@ pub struct Dx12AgilitySDK {
     pub sdk_version: u32,
     /// Path to the directory containing the Agility SDK's `D3D12Core.dll`.
     pub sdk_path: String,
+    /// Enable experimental shader models on this independent device factory only.
+    /// Defaults to false. Preview Agility SDKs require Windows Developer Mode.
+    /// Can be enabled with `WGPU_DX12_EXPERIMENTAL_SHADER_MODELS=1`.
+    pub experimental_shader_models: bool,
     /// What to do if the Agility SDK fails to load.
     ///
     /// Defaults to [`Fallback`](Dx12AgilitySDKLoadFailure::Fallback).
@@ -494,7 +499,7 @@ impl Dx12AgilitySDK {
     /// Read Agility SDK configuration from environment variables.
     ///
     /// Reads `WGPU_DX12_AGILITY_SDK_PATH`, `WGPU_DX12_AGILITY_SDK_VERSION`,
-    /// and `WGPU_DX12_AGILITY_SDK_REQUIRE`.
+    /// `WGPU_DX12_AGILITY_SDK_REQUIRE`, and `WGPU_DX12_EXPERIMENTAL_SHADER_MODELS`.
     /// Both path and version must be set for this to return `Some`.
     #[must_use]
     pub fn from_env() -> Option<Self> {
@@ -506,6 +511,9 @@ impl Dx12AgilitySDK {
             sdk_version,
             sdk_path,
             on_load_failure,
+            experimental_shader_models: crate::env::var("WGPU_DX12_EXPERIMENTAL_SHADER_MODELS")
+                .as_deref()
+                == Some("1"),
         })
     }
 
@@ -513,7 +521,7 @@ impl Dx12AgilitySDK {
     /// and returns the result.
     ///
     /// Reads `WGPU_DX12_AGILITY_SDK_PATH`, `WGPU_DX12_AGILITY_SDK_VERSION`,
-    /// and `WGPU_DX12_AGILITY_SDK_REQUIRE`.
+    /// `WGPU_DX12_AGILITY_SDK_REQUIRE`, and `WGPU_DX12_EXPERIMENTAL_SHADER_MODELS`.
     /// Each variable overrides the corresponding field independently.
     #[must_use]
     pub fn with_env(mut self) -> Self {
@@ -526,6 +534,9 @@ impl Dx12AgilitySDK {
             }
         }
         self.on_load_failure = self.on_load_failure.with_env();
+        if let Some(value) = crate::env::var("WGPU_DX12_EXPERIMENTAL_SHADER_MODELS") {
+            self.experimental_shader_models = value == "1";
+        }
         self
     }
 }
@@ -736,6 +747,7 @@ pub enum DxcShaderModel {
     V6_7,
     V6_8,
     V6_9,
+    V6_10,
 }
 
 impl DxcShaderModel {
@@ -743,9 +755,9 @@ impl DxcShaderModel {
     pub fn from_dxc_version(major: u32, minor: u32) -> Self {
         // DXC version roughly has corresponded to shader model so far, where DXC 1.x supports SM 6.x.
         // See discussion in https://discord.com/channels/590611987420020747/996417435374714920/1471234702206701650.
-        // Presumably DXC 2.0 and up will still support shader model 6.9.
+        // Clamp future versions to the highest model implemented by this backend.
         if major > 1 {
-            Self::V6_9
+            Self::V6_10
         } else {
             Self::from_parts(6, minor)
         }
@@ -753,8 +765,8 @@ impl DxcShaderModel {
 
     /// Parse a DxcShaderModel from its version components.
     pub fn from_parts(major: u32, minor: u32) -> Self {
-        if major > 6 || minor > 8 {
-            Self::V6_9
+        if major > 6 || minor > 10 {
+            Self::V6_10
         } else {
             match minor {
                 0 => DxcShaderModel::V6_0,
@@ -767,8 +779,8 @@ impl DxcShaderModel {
                 7 => DxcShaderModel::V6_7,
                 8 => DxcShaderModel::V6_8,
                 9 => DxcShaderModel::V6_9,
-                // > 6.9
-                _ => DxcShaderModel::V6_9,
+                // 6.10 or newer
+                _ => DxcShaderModel::V6_10,
             }
         }
     }
@@ -1016,5 +1028,30 @@ impl GlFenceBehavior {
         } else {
             self
         }
+    }
+}
+
+#[cfg(test)]
+mod vertex_return_tests {
+    use super::DxcShaderModel;
+
+    #[test]
+    fn compiler_shader_model_does_not_promote_older_dxc() {
+        assert!(matches!(
+            DxcShaderModel::from_dxc_version(1, 7),
+            DxcShaderModel::V6_7
+        ));
+        assert!(matches!(
+            DxcShaderModel::from_dxc_version(1, 9),
+            DxcShaderModel::V6_9
+        ));
+        assert!(matches!(
+            DxcShaderModel::from_dxc_version(1, 10),
+            DxcShaderModel::V6_10
+        ));
+        assert!(matches!(
+            DxcShaderModel::from_parts(6, 11),
+            DxcShaderModel::V6_10
+        ));
     }
 }

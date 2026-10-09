@@ -42,6 +42,16 @@ Bottom level categories:
 
 ## Unreleased
 
+### Added/New Features
+
+#### naga
+
+- Lower candidate and committed ray-query hit vertex positions to HLSL Shader Model 6.10, and return a structured error on lower shader models.
+
+#### DX12
+
+- Support ray-hit vertex return when both the device and DXC support SM 6.10. Preview Agility SDKs can explicitly enable experimental shader models on their independent device factory; ordinary initialization keeps experiments disabled.
+
 ### Bug Fixes
 
 #### DX12
@@ -534,6 +544,8 @@ let options = wgpu::Dx12BackendOptions {
     agility_sdk: Some(wgpu::Dx12AgilitySDK {
         sdk_version: 619,
         sdk_path: "path/to/sdk/bin/x64".into(),
+        on_load_failure: wgpu::Dx12AgilitySDKLoadFailure::Fallback,
+        experimental_shader_models: false,
     }),
     ..Default::default()
 };

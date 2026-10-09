@@ -1292,6 +1292,9 @@ impl<W: Write> super::Writer<'_, W> {
         if module.special_types.ray_desc.is_some() {
             self.write_ray_desc_from_ray_desc_constructor_function(module)?;
         }
+        if module.special_types.ray_vertex_return.is_some() {
+            self.write_vertex_positions_functions(module)?;
+        }
 
         Ok(())
     }

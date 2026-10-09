@@ -1757,6 +1757,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
                     Flags: conv::map_acceleration_structure_build_flags(
                         descriptor.flags,
                         Some(descriptor.mode),
+                        ty,
                     ),
                     NumDescs: num_desc,
                     DescsLayout: Direct3D12::D3D12_ELEMENTS_LAYOUT_ARRAY,

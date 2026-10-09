@@ -329,6 +329,24 @@ impl<'a, W: fmt::Write> super::Writer<'a, W> {
     ) -> Result<super::ReflectionInfo, Error> {
         self.reset(module);
 
+        if self.options.shader_model < ShaderModel::V6_10
+            && module.types.iter().any(|(_, ty)| {
+                matches!(
+                    ty.inner,
+                    TypeInner::RayQuery {
+                        vertex_return: true
+                    } | TypeInner::AccelerationStructure {
+                        vertex_return: true
+                    }
+                )
+            })
+        {
+            return Err(Error::ShaderModelTooLow(
+                "ray query hit vertex positions".to_string(),
+                ShaderModel::V6_10,
+            ));
+        }
+
         if module.uses_mesh_shaders() && self.options.shader_model < ShaderModel::V6_5 {
             return Err(Error::ShaderModelTooLow(
                 "mesh shaders".to_string(),
@@ -4639,10 +4657,24 @@ impl<'a, W: fmt::Write> super::Writer<'a, W> {
                     write!(self.out, ", {tracker_expr_name})")?;
                 }
             }
+            Expression::RayQueryVertexPositions { query, committed } => {
+                let Expression::LocalVariable(query_var) = func_ctx.expressions[query] else {
+                    unreachable!()
+                };
+                write!(
+                    self.out,
+                    "NagaGet{}VertexPositions(",
+                    if committed { "Committed" } else { "Candidate" }
+                )?;
+                self.write_expr(module, query, func_ctx)?;
+                write!(
+                    self.out,
+                    ", {RAY_QUERY_TRACKER_VARIABLE_PREFIX}{})",
+                    self.names[&func_ctx.name_key(query_var)]
+                )?;
+            }
             // Not supported yet
-            Expression::RayQueryVertexPositions { .. }
-            | Expression::CooperativeLoad { .. }
-            | Expression::CooperativeMultiplyAdd { .. } => {
+            Expression::CooperativeLoad { .. } | Expression::CooperativeMultiplyAdd { .. } => {
                 unreachable!()
             }
             // Nothing to do here, since call expression already cached

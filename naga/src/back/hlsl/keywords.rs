@@ -818,6 +818,7 @@ pub const RESERVED: &[&str] = &[
     "ConstantBuffer",
     "RayQuery",
     "RayDesc",
+    "BuiltInTrianglePositions",
     // Naga utilities
     super::writer::MODF_FUNCTION,
     super::writer::FREXP_FUNCTION,
@@ -933,6 +934,9 @@ pub static RESERVED_CASE_INSENSITIVE_SET: RacyLock<CaseInsensitiveKeywordSet> =
     RacyLock::new(|| CaseInsensitiveKeywordSet::from_iter(RESERVED_CASE_INSENSITIVE));
 
 pub const RESERVED_PREFIXES: &[&str] = &[
+    "NagaGetCandidateVertexPositions",
+    "NagaGetCommittedVertexPositions",
+    "NagaRayVertexPositions",
     "__dynamic_buffer_offsets",
     super::help::IMAGE_STORAGE_LOAD_SCALAR_WRAPPER,
     super::writer::RAY_QUERY_TRACKER_VARIABLE_PREFIX,

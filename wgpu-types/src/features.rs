@@ -1310,10 +1310,14 @@ bitflags_array! {
         ///
         /// Supported platforms:
         /// - Vulkan
+        /// - DX12 with Shader Model 6.10 on both the device and DXC compiler.
+        ///   Preview Agility SDKs require Developer Mode and explicit factory-scoped
+        ///   experimental shader models (see [`Dx12AgilitySDK`]).
         ///
         /// This is a native only feature
         ///
         /// [`AccelerationStructureFlags::ALLOW_RAY_HIT_VERTEX_RETURN`]: super::AccelerationStructureFlags::ALLOW_RAY_HIT_VERTEX_RETURN
+        /// [`Dx12AgilitySDK`]: super::Dx12AgilitySDK
         #[name("wgpu-ray-hit-vertex-return")]
         const EXPERIMENTAL_RAY_HIT_VERTEX_RETURN = 1 << 49;
 
