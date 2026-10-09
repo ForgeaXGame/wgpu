@@ -42,6 +42,12 @@ Bottom level categories:
 
 ## Unreleased
 
+### Bug Fixes
+
+#### DX12
+
+- Treat acceleration-structure AABB buffer offsets as bytes, preserving nonzero offsets with padded primitive strides.
+
 ## v30.0.1 (2026-08-21)
 
 ### Bug Fixes

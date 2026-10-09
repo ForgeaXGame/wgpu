@@ -1725,7 +1725,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
                                 .expect("needs buffer to build")
                                 .resource
                                 .GetGPUVirtualAddress()
-                                + (aabb.offset as u64 * aabb.stride)
+                                + u64::from(aabb.offset)
                         };
 
                         let aabb_desc = Direct3D12::D3D12_RAYTRACING_GEOMETRY_AABBS_DESC {
