@@ -575,6 +575,12 @@ impl FunctionInfo {
                             crate::TypeInner::Sampler { .. } => {
                                 super::Capabilities::TEXTURE_AND_SAMPLER_BINDING_ARRAY_NON_UNIFORM_INDEXING
                             }
+                            crate::TypeInner::AccelerationStructure { .. } => {
+                                if self[index].uniformity.non_uniform_result.is_some() {
+                                    return Err(ExpressionError::NonUniformAccelerationStructureIndex);
+                                }
+                                super::Capabilities::empty()
+                            }
                             // If we're anything but an image or sampler, assume we're a buffer and use the address space.
                             _ => {
                                 if let E::GlobalVariable(global_handle) = expression_arena[base] {
@@ -1321,6 +1327,30 @@ impl ModuleInfo {
     pub fn get_entry_point(&self, index: usize) -> &FunctionInfo {
         &self.entry_points[index]
     }
+}
+
+#[cfg(feature = "wgsl-in")]
+#[test]
+fn acceleration_structure_arrays_require_uniform_indices() {
+    let source = r#"
+enable wgpu_ray_query;
+enable wgpu_binding_array;
+@group(0) @binding(0) var scenes: binding_array<acceleration_structure, 2>;
+@compute @workgroup_size(1)
+fn main(@builtin(workgroup_id) id: vec3<u32>) {
+    var query: ray_query;
+    rayQueryInitialize(&query, scenes[id.x], RayDesc(
+        0u, 255u, 0.01, 10.0, vec3<f32>(0.0, 0.0, 2.0), vec3<f32>(0.0, 0.0, -1.0)));
+}
+"#;
+    let validate = |source: &str| {
+        let module = crate::front::wgsl::parse_str(source).unwrap();
+        super::Validator::new(ValidationFlags::all(), super::Capabilities::all()).validate(&module)
+    };
+    validate(source).unwrap();
+    let non_uniform = source.replace("workgroup_id", "global_invocation_id");
+    let error = validate(&non_uniform).unwrap_err();
+    assert!(alloc::format!("{error:?}").contains("NonUniformAccelerationStructureIndex"));
 }
 
 #[test]

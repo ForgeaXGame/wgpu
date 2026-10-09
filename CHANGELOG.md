@@ -48,6 +48,14 @@ Bottom level categories:
 
 - Treat acceleration-structure AABB buffer offsets as bytes, preserving nonzero offsets with padded primitive strides.
 
+#### naga
+
+- Validate dynamically uniform acceleration-structure array indices without panicking, and reject unsupported non-uniform indices with a structured error.
+
+#### Validation
+
+- Preserve constant binding-array lengths in automatically derived pipeline layouts, and require an explicit layout for unsized arrays.
+
 ## v30.0.1 (2026-08-21)
 
 ### Bug Fixes
