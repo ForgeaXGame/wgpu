@@ -6,12 +6,69 @@ pub fn all_tests(vec: &mut Vec<GpuTestInitializer>) {
     vec.extend([
         EMPTY_BUFFER,
         MAP_OFFSET,
+        INDEX_ROLE_BUFFER_COPIES,
         MINIMUM_BUFFER_BINDING_SIZE_LAYOUT,
         MINIMUM_BUFFER_BINDING_SIZE_DISPATCH,
         CLEAR_OFFSET_OUTSIDE_RESOURCE_BOUNDS,
         CLEAR_OFFSET_PLUS_SIZE_OUTSIDE_U64_BOUNDS,
     ]);
 }
+
+#[gpu_test]
+static INDEX_ROLE_BUFFER_COPIES: GpuTestConfiguration = GpuTestConfiguration::new()
+    .parameters(TestParameters::default())
+    .run_async(|ctx| async move {
+        for source_index in [false, true] {
+            for destination_index in [false, true] {
+                let usage = |index| {
+                    wgpu::BufferUsages::COPY_SRC
+                        | wgpu::BufferUsages::COPY_DST
+                        | if index {
+                            wgpu::BufferUsages::INDEX
+                        } else {
+                            wgpu::BufferUsages::VERTEX
+                        }
+                };
+                let source = ctx.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("copy-source"),
+                    size: 32,
+                    usage: usage(source_index),
+                    mapped_at_creation: false,
+                });
+                let destination = ctx.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("copy-destination"),
+                    size: 32,
+                    usage: usage(destination_index),
+                    mapped_at_creation: false,
+                });
+                let readback = ctx.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("copy-readback"),
+                    size: 32,
+                    usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                    mapped_at_creation: false,
+                });
+                let data: Vec<u8> = (1..=32).collect();
+                ctx.queue.write_buffer(&source, 0, &data);
+                let mut encoder = ctx.device.create_command_encoder(&Default::default());
+                encoder.copy_buffer_to_buffer(&source, 8, &destination, 4, 16);
+                encoder.copy_buffer_to_buffer(&destination, 0, &readback, 0, 32);
+                ctx.queue.submit([encoder.finish()]);
+                readback
+                    .slice(..)
+                    .map_async(wgpu::MapMode::Read, Result::unwrap);
+                ctx.async_poll(wgpu::PollType::wait_indefinitely())
+                    .await
+                    .unwrap();
+                let mut expected = vec![0; 32];
+                expected[4..20].copy_from_slice(&data[8..24]);
+                assert_eq!(&*readback.slice(..).get_mapped_range(), expected.as_slice());
+                readback.unmap();
+                source.destroy();
+                destination.destroy();
+                readback.destroy();
+            }
+        }
+    });
 
 async fn test_empty_buffer_range(ctx: &TestingContext, buffer_size: u64, label: &str) {
     let r = wgpu::BufferUsages::MAP_READ;

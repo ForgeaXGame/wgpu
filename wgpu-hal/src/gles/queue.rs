@@ -390,33 +390,46 @@ impl super::Queue {
                 copy,
             } => {
                 let copy_src_target = glow::COPY_READ_BUFFER;
-                let is_index_buffer_only_element_dst = !self
+                let crosses_index_role = !self
                     .shared
                     .private_caps
                     .contains(PrivateCapabilities::INDEX_BUFFER_ROLE_CHANGE)
-                    && dst_target == glow::ELEMENT_ARRAY_BUFFER
-                    || src_target == glow::ELEMENT_ARRAY_BUFFER;
-
-                // WebGL not allowed to copy data from other targets to element buffer and can't copy element data to other buffers
-                let copy_dst_target = if is_index_buffer_only_element_dst {
-                    glow::ELEMENT_ARRAY_BUFFER
-                } else {
-                    glow::COPY_WRITE_BUFFER
-                };
+                    && ((dst_target == glow::ELEMENT_ARRAY_BUFFER)
+                        != (src_target == glow::ELEMENT_ARRAY_BUFFER));
+                let copy_dst_target = glow::COPY_WRITE_BUFFER;
                 let size = copy.size.get() as usize;
                 match (src.raw, dst.raw) {
                     (Some(ref src), Some(ref dst)) => {
                         unsafe { gl.bind_buffer(copy_src_target, Some(*src)) };
                         unsafe { gl.bind_buffer(copy_dst_target, Some(*dst)) };
-                        unsafe {
-                            gl.copy_buffer_sub_data(
-                                copy_src_target,
-                                copy_dst_target,
-                                copy.src_offset as _,
-                                copy.dst_offset as _,
-                                copy.size.get() as _,
-                            )
-                        };
+                        if crosses_index_role {
+                            // WebGL 2 forbids copyBufferSubData across element/non-element
+                            // roles, but getBufferSubData and bufferSubData preserve the bytes.
+                            let mut data = vec![0; size];
+                            unsafe {
+                                self.shared.get_buffer_sub_data(
+                                    gl,
+                                    copy_src_target,
+                                    copy.src_offset as i32,
+                                    &mut data,
+                                );
+                                gl.buffer_sub_data_u8_slice(
+                                    copy_dst_target,
+                                    copy.dst_offset as i32,
+                                    &data,
+                                );
+                            }
+                        } else {
+                            unsafe {
+                                gl.copy_buffer_sub_data(
+                                    copy_src_target,
+                                    copy_dst_target,
+                                    copy.src_offset as _,
+                                    copy.dst_offset as _,
+                                    copy.size.get() as _,
+                                )
+                            };
+                        }
                     }
                     (Some(src), None) => {
                         let mut data = lock(dst.data.as_ref().unwrap());
@@ -451,16 +464,7 @@ impl super::Queue {
                     }
                 }
                 unsafe { gl.bind_buffer(copy_src_target, None) };
-                if is_index_buffer_only_element_dst {
-                    unsafe {
-                        gl.bind_buffer(
-                            glow::ELEMENT_ARRAY_BUFFER,
-                            *self.current_index_buffer.lock(),
-                        )
-                    };
-                } else {
-                    unsafe { gl.bind_buffer(copy_dst_target, None) };
-                }
+                unsafe { gl.bind_buffer(copy_dst_target, None) };
             }
             #[cfg(webgl)]
             C::CopyExternalImageToTexture {
