@@ -42,6 +42,10 @@ Bottom level categories:
 
 ## Unreleased
 
+### WebGL
+
+- Preserve buffer-copy bytes across index and non-index buffer roles, including index readback.
+
 ## v30.0.1 (2026-08-21)
 
 ### Bug Fixes
