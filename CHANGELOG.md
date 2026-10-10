@@ -54,6 +54,14 @@ Bottom level categories:
 
 ### Bug Fixes
 
+#### General
+
+- Preserve each texture subresource's first usage when merging compute passes, fixing missing transitions in storage-written mip chains.
+
+#### deno_webgpu
+
+- Honor the optional DX12 Agility SDK environment configuration when requesting adapters, allowing CTS to use a matched runtime and debug layer.
+
 #### DX12
 
 - Treat acceleration-structure AABB buffer offsets as bytes, preserving nonzero offsets with padded primitive strides.
