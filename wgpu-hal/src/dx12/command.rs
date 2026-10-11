@@ -1050,6 +1050,15 @@ impl crate::CommandEncoder for super::CommandEncoder {
             // All the targets are expected to be in `COLOR_TARGET` state,
             // but D3D12 has special source/destination states for the resolves.
             for resolve in self.pass.resolves.iter() {
+                // A full resolve overwrites this subresource. Initialize placed RT metadata
+                // while it is still RENDER_TARGET without discarding neighboring subresources.
+                let region = Direct3D12::D3D12_DISCARD_REGION {
+                    NumRects: 0,
+                    pRects: core::ptr::null(),
+                    FirstSubresource: resolve.dst.1,
+                    NumSubresources: 1,
+                };
+                unsafe { list.DiscardResource(&resolve.dst.0, Some(&region)) };
                 let barrier = Direct3D12::D3D12_RESOURCE_BARRIER {
                     Type: Direct3D12::D3D12_RESOURCE_BARRIER_TYPE_TRANSITION,
                     Flags: Direct3D12::D3D12_RESOURCE_BARRIER_FLAG_NONE,
