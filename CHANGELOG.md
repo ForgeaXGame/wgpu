@@ -67,6 +67,7 @@ Bottom level categories:
 - Treat acceleration-structure AABB buffer offsets as bytes, preserving nonzero offsets with padded primitive strides.
 - Match DX12 GPU-based validation to the backend's legacy resource barriers.
 - Initialize MSAA resolve destinations before their first use while preserving neighboring mip levels and array layers.
+- Synchronize ordered storage-texture accesses even when consecutive write-only uses retain the same UAV resource state.
 
 #### naga
 
