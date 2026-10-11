@@ -342,6 +342,8 @@ impl super::Adapter {
         };
 
         let mut shader_models_after_5_1 = [
+            // SM 6.10 is in Agility 720+; windows-rs 0.62 predates its constant.
+            Direct3D12::D3D_SHADER_MODEL(0x6a),
             Direct3D12::D3D_SHADER_MODEL_6_9,
             Direct3D12::D3D_SHADER_MODEL_6_8,
             Direct3D12::D3D_SHADER_MODEL_6_7,
@@ -380,6 +382,7 @@ impl super::Adapter {
                         Direct3D12::D3D_SHADER_MODEL_6_7 => ShaderModel::V6_7,
                         Direct3D12::D3D_SHADER_MODEL_6_8 => ShaderModel::V6_8,
                         Direct3D12::D3D_SHADER_MODEL_6_9 => ShaderModel::V6_9,
+                        Direct3D12::D3D_SHADER_MODEL(0x6a) => ShaderModel::V6_10,
                         _ => unreachable!(),
                     };
                 }
@@ -405,6 +408,7 @@ impl super::Adapter {
                 wgt::DxcShaderModel::V6_7 => ShaderModel::V6_7,
                 wgt::DxcShaderModel::V6_8 => ShaderModel::V6_8,
                 wgt::DxcShaderModel::V6_9 => ShaderModel::V6_9,
+                wgt::DxcShaderModel::V6_10 => ShaderModel::V6_10,
             };
 
             let shader_model = max_device_shader_model.min(max_dxc_shader_model);
@@ -431,6 +435,7 @@ impl super::Adapter {
                 ShaderModel::V6_7 => naga::back::hlsl::ShaderModel::V6_7,
                 ShaderModel::V6_8 => naga::back::hlsl::ShaderModel::V6_8,
                 ShaderModel::V6_9 => naga::back::hlsl::ShaderModel::V6_9,
+                ShaderModel::V6_10 => naga::back::hlsl::ShaderModel::V6_10,
             }
         } else {
             naga::back::hlsl::ShaderModel::V5_1
@@ -619,8 +624,12 @@ impl super::Adapter {
             supports_ray_tracing,
         );
 
+        features.set(
+            wgt::Features::EXPERIMENTAL_RAY_HIT_VERTEX_RETURN,
+            supports_ray_tracing && shader_model >= naga::back::hlsl::ShaderModel::V6_10,
+        );
+
         // Binding arrays of TLAS are supported on D3D12 when ray tracing is supported.
-        //
         // This flag is used for shader-side `binding_array<acceleration_structure>` as well as
         // allowing `BindGroupLayoutEntry::count = Some(...)` for `BindingType::AccelerationStructure`.
         features.set(

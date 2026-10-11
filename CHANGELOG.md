@@ -42,6 +42,41 @@ Bottom level categories:
 
 ## Unreleased
 
+### Added/New Features
+
+#### naga
+
+- Lower candidate and committed ray-query hit vertex positions to HLSL Shader Model 6.10, and return a structured error on lower shader models.
+
+#### DX12
+
+- Support ray-hit vertex return when both the device and DXC support SM 6.10. Preview Agility SDKs can explicitly enable experimental shader models on their independent device factory; ordinary initialization keeps experiments disabled.
+
+### Bug Fixes
+
+#### General
+
+- Preserve each texture subresource's first usage when merging compute passes, fixing missing transitions in storage-written mip chains.
+
+#### deno_webgpu
+
+- Honor the optional DX12 Agility SDK environment configuration when requesting adapters, allowing CTS to use a matched runtime and debug layer.
+
+#### DX12
+
+- Treat acceleration-structure AABB buffer offsets as bytes, preserving nonzero offsets with padded primitive strides.
+- Match DX12 GPU-based validation to the backend's legacy resource barriers.
+- Initialize MSAA resolve destinations before their first use while preserving neighboring mip levels and array layers.
+- Synchronize ordered storage-texture accesses even when consecutive write-only uses retain the same UAV resource state.
+
+#### naga
+
+- Validate dynamically uniform acceleration-structure array indices without panicking, and reject unsupported non-uniform indices with a structured error.
+
+#### Validation
+
+- Preserve constant binding-array lengths in automatically derived pipeline layouts, and require an explicit layout for unsized arrays.
+
 ## v30.0.1 (2026-08-21)
 
 ### Bug Fixes
@@ -520,6 +555,8 @@ let options = wgpu::Dx12BackendOptions {
     agility_sdk: Some(wgpu::Dx12AgilitySDK {
         sdk_version: 619,
         sdk_path: "path/to/sdk/bin/x64".into(),
+        on_load_failure: wgpu::Dx12AgilitySDKLoadFailure::Fallback,
+        experimental_shader_models: false,
     }),
     ..Default::default()
 };

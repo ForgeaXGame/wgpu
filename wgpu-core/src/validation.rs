@@ -83,6 +83,7 @@ struct Resource {
     name: Option<String>,
     bind: naga::ResourceBinding,
     ty: ResourceType,
+    array_size: Option<naga::ArraySize>,
     class: naga::AddressSpace,
 }
 
@@ -368,6 +369,8 @@ pub enum BindingError {
     WrongSamplerComparison,
     #[error("Derived bind group layout type is not consistent between stages")]
     InconsistentlyDerivedType,
+    #[error("Binding arrays without a constant size require an explicit pipeline layout")]
+    MissingBindingArraySize,
     #[error("Texture format {0:?} is not supported for storage use")]
     BadStorageFormat(wgt::TextureFormat),
 }
@@ -1221,9 +1224,11 @@ impl Interface {
             };
             let naga_ty = &module.types[var.ty].inner;
 
-            let inner_ty = match *naga_ty {
-                naga::TypeInner::BindingArray { base, .. } => &module.types[base].inner,
-                ref ty => ty,
+            let (inner_ty, array_size) = match *naga_ty {
+                naga::TypeInner::BindingArray { base, size } => {
+                    (&module.types[base].inner, Some(size))
+                }
+                ref ty => (ty, None),
             };
 
             let ty = match *inner_ty {
@@ -1249,6 +1254,7 @@ impl Interface {
                     name: var.name.clone(),
                     bind,
                     ty,
+                    array_size,
                     class: var.space,
                 },
                 Default::default(),
@@ -1416,6 +1422,11 @@ impl Interface {
                         res.check_binding_use(entry)
                     }
                     BindingLayoutSource::Derived(layouts) => {
+                        let count = match res.array_size {
+                            Some(naga::ArraySize::Constant(count)) => Some(count),
+                            Some(_) => break 'err Err(BindingError::MissingBindingArraySize),
+                            None => None,
+                        };
                         let Some(map) = layouts.get_mut(res.bind.group as usize) else {
                             break 'err Err(BindingError::Missing);
                         };
@@ -1431,7 +1442,9 @@ impl Interface {
                         };
 
                         match map.entry(res.bind.binding) {
-                            indexmap::map::Entry::Occupied(e) if e.get().ty != ty => {
+                            indexmap::map::Entry::Occupied(e)
+                                if e.get().ty != ty || e.get().count != count =>
+                            {
                                 break 'err Err(BindingError::InconsistentlyDerivedType)
                             }
                             indexmap::map::Entry::Occupied(e) => {
@@ -1442,7 +1455,7 @@ impl Interface {
                                     binding: res.bind.binding,
                                     ty,
                                     visibility: stage_bit,
-                                    count: None,
+                                    count,
                                 });
                             }
                         }
@@ -2030,6 +2043,58 @@ pub enum ShaderStageForValidation {
     },
     Compute,
     Task,
+}
+
+#[cfg(all(test, feature = "wgsl"))]
+mod binding_array_tests {
+    use super::*;
+
+    fn derive(source: &str) -> Result<BindingLayoutSource, StageError> {
+        let source = alloc::format!("enable wgpu_binding_array; enable wgpu_ray_query; {source}");
+        let module = naga::front::wgsl::parse_str(&source).unwrap();
+        let info = naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::all(),
+        )
+        .validate(&module)
+        .unwrap();
+        let limits = wgt::Limits::default();
+        let interface = Interface::new(&module, &info, limits.clone());
+        let mut layouts = BindingLayoutSource::new_derived(&limits);
+        interface.check_stage(
+            &mut layouts,
+            &mut FastHashMap::default(),
+            "main",
+            ShaderStageForValidation::Compute,
+            StageIo::default(),
+            None,
+        )?;
+        Ok(layouts)
+    }
+
+    #[test]
+    fn automatic_layout_preserves_binding_array_counts() {
+        for (declaration, use_resource) in [
+            ("var scenes: binding_array<acceleration_structure, 2>;", "var q: ray_query; rayQueryInitialize(&q, scenes[0], RayDesc(0u, 255u, 0.0, 1.0, vec3f(0.0), vec3f(1.0)));"),
+            ("var textures: binding_array<texture_2d<f32>, 2>;", "let size = textureDimensions(textures[0]);"),
+            ("var<storage, read> buffers: binding_array<Buffer, 2>;", "let value = buffers[0].value;"),
+        ] {
+            let source = alloc::format!("struct Buffer {{ value: u32 }} @group(0) @binding(0) {declaration} @compute @workgroup_size(1) fn main() {{ {use_resource} }}");
+            let BindingLayoutSource::Derived(layouts) = derive(&source).unwrap() else {
+                unreachable!();
+            };
+            assert_eq!(layouts[0].get(0).unwrap().count, core::num::NonZeroU32::new(2));
+        }
+    }
+
+    #[test]
+    fn unsized_binding_array_requires_explicit_layout() {
+        let error = derive("@group(0) @binding(0) var textures: binding_array<texture_2d<f32>>; @compute @workgroup_size(1) fn main() { let size = textureDimensions(textures[0]); }").err().unwrap();
+        assert!(matches!(
+            error,
+            StageError::Binding(_, BindingError::MissingBindingArraySize)
+        ));
+    }
 }
 
 impl ShaderStageForValidation {

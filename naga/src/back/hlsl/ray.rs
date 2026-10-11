@@ -13,6 +13,70 @@ use crate::{
 use crate::{RayQueryIntersection, TypeInner};
 
 impl<W: Write> super::Writer<'_, W> {
+    pub(super) fn write_vertex_positions_functions(
+        &mut self,
+        module: &crate::Module,
+    ) -> BackendResult {
+        writeln!(self.out, "typedef float3 NagaRayVertexPositions[3];")?;
+        for committed in [false, true] {
+            let kind = if committed { "Committed" } else { "Candidate" };
+            write!(
+                self.out,
+                "NagaRayVertexPositions NagaGet{kind}VertexPositions("
+            )?;
+            self.write_value_type(
+                module,
+                &TypeInner::RayQuery {
+                    vertex_return: true,
+                },
+            )?;
+            writeln!(self.out, " rq, uint rq_tracker) {{")?;
+            writeln!(
+                self.out,
+                "    NagaRayVertexPositions ret = (NagaRayVertexPositions)0;"
+            )?;
+            if self.options.ray_query_initialization_tracking {
+                write!(self.out, "    if (")?;
+                if committed {
+                    self.write_contains_flags(
+                        "rq_tracker",
+                        crate::back::RayQueryPoint::FINISHED_TRAVERSAL.bits(),
+                    )?;
+                    write!(
+                        self.out,
+                        " && rq.CommittedStatus() == COMMITTED_TRIANGLE_HIT"
+                    )?;
+                } else {
+                    self.write_contains_flags(
+                        "rq_tracker",
+                        crate::back::RayQueryPoint::PROCEED.bits(),
+                    )?;
+                    write!(self.out, " && !")?;
+                    self.write_contains_flags(
+                        "rq_tracker",
+                        crate::back::RayQueryPoint::FINISHED_TRAVERSAL.bits(),
+                    )?;
+                    write!(
+                        self.out,
+                        " && rq.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE"
+                    )?;
+                }
+                writeln!(self.out, ") {{")?;
+            }
+            writeln!(
+                self.out,
+                "        BuiltInTrianglePositions positions = rq.{kind}TriangleObjectPositions();"
+            )?;
+            for i in 0..3 {
+                writeln!(self.out, "        ret[{i}] = positions.p{i};")?;
+            }
+            if self.options.ray_query_initialization_tracking {
+                writeln!(self.out, "    }}")?;
+            }
+            writeln!(self.out, "    return ret;\n}}\n")?;
+        }
+        Ok(())
+    }
     // https://sakibsaikia.github.io/graphics/2022/01/04/Nan-Checks-In-HLSL.html suggests that isnan may not work, unsure if this has changed.
     fn write_not_finite(&mut self, expr: &str) -> BackendResult {
         self.write_contains_flags(&format!("asuint({expr})"), 0x7f800000)

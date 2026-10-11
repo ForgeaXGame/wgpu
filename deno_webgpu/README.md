@@ -24,6 +24,12 @@ to fill in missing coverage.
 GPU availability in GitHub CI is limited, so some configurations rely on
 software like DX WARP & Vulkan lavapipe.
 
+On Windows, `WGPU_DX12_AGILITY_SDK_PATH` and `WGPU_DX12_AGILITY_SDK_VERSION`
+optionally select a paired D3D12 Core/debug-layer distribution for adapter creation.
+`WGPU_DX12_AGILITY_SDK_REQUIRE=1` rejects a missing or invalid distribution instead
+of falling back to the system runtime. These use the existing `wgpu-types` options;
+without this configuration, Deno continues to use the system D3D12 runtime.
+
 ## Links
 
 Specification: https://gpuweb.github.io/gpuweb/

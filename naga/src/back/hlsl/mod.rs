@@ -262,6 +262,7 @@ pub enum ShaderModel {
     V6_7,
     V6_8,
     V6_9,
+    V6_10,
 }
 
 impl ShaderModel {
@@ -279,6 +280,7 @@ impl ShaderModel {
             Self::V6_7 => "6_7",
             Self::V6_8 => "6_8",
             Self::V6_9 => "6_9",
+            Self::V6_10 => "6_10",
         }
     }
 }
@@ -812,7 +814,7 @@ pub fn supported_capabilities() -> crate::valid::Capabilities {
         // No SHADER_FLOAT32_ATOMIC
         | Caps::TEXTURE_ATOMIC
         | Caps::TEXTURE_INT64_ATOMIC
-        // No RAY_HIT_VERTEX_POSITION
+        | Caps::RAY_HIT_VERTEX_POSITION
         | Caps::SHADER_FLOAT16
         | Caps::SHADER_INT16
         | Caps::TEXTURE_EXTERNAL
@@ -831,3 +833,6 @@ pub fn supported_capabilities() -> crate::valid::Capabilities {
         // No MEMORY_DECORATION_VOLATILE
         | Caps::MEMORY_DECORATION_COHERENT
 }
+
+#[cfg(all(test, feature = "wgsl-in"))]
+mod vertex_return_tests;
