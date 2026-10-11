@@ -65,6 +65,7 @@ Bottom level categories:
 #### DX12
 
 - Treat acceleration-structure AABB buffer offsets as bytes, preserving nonzero offsets with padded primitive strides.
+- Match DX12 GPU-based validation to the backend's legacy resource barriers.
 
 #### naga
 

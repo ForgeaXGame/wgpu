@@ -141,6 +141,10 @@ impl DeviceFactory {
             } else {
                 log::warn!("Failed to enable GPU-based validation");
             }
+            // This backend uses ResourceBarrier, so validate its legacy states directly.
+            if let Ok(debug6) = debug_controller.cast::<Direct3D12::ID3D12Debug6>() {
+                unsafe { debug6.SetForceLegacyBarrierValidation(true) }
+            }
         }
     }
 
