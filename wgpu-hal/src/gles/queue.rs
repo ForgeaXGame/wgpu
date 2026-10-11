@@ -897,12 +897,6 @@ impl super::Queue {
                     log::error!("Not implemented yet: compressed texture copy to buffer");
                     return;
                 }
-                if src_target == glow::TEXTURE_CUBE_MAP
-                    || src_target == glow::TEXTURE_CUBE_MAP_ARRAY
-                {
-                    log::error!("Not implemented yet: cubemap texture copy to buffer");
-                    return;
-                }
                 let format_desc = self.shared.describe_texture_format(src_format);
                 let row_texels = copy
                     .buffer_layout
@@ -943,19 +937,19 @@ impl super::Queue {
                 };
 
                 match src_target {
-                    glow::TEXTURE_2D => {
+                    glow::TEXTURE_2D | glow::TEXTURE_CUBE_MAP => {
                         unsafe {
                             gl.framebuffer_texture_2d(
                                 glow::READ_FRAMEBUFFER,
                                 glow::COLOR_ATTACHMENT0,
-                                src_target,
+                                get_2d_target(src_target, copy.texture_base.array_layer),
                                 Some(src),
                                 copy.texture_base.mip_level as i32,
                             )
                         };
                         read_pixels(copy.buffer_layout.offset);
                     }
-                    glow::TEXTURE_2D_ARRAY => {
+                    glow::TEXTURE_2D_ARRAY | glow::TEXTURE_CUBE_MAP_ARRAY => {
                         unsafe {
                             gl.framebuffer_texture_layer(
                                 glow::READ_FRAMEBUFFER,
@@ -983,7 +977,6 @@ impl super::Queue {
                             read_pixels(offset);
                         }
                     }
-                    glow::TEXTURE_CUBE_MAP | glow::TEXTURE_CUBE_MAP_ARRAY => unimplemented!(),
                     _ => unreachable!(),
                 }
             }

@@ -45,6 +45,7 @@ Bottom level categories:
 ### WebGL
 
 - Preserve buffer-copy bytes across index and non-index buffer roles, including index readback.
+- Copy cubemap faces and mip levels to buffers instead of silently returning zero readback data.
 
 ## v29.0.3 (2026-05-01)
 
