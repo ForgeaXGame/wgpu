@@ -18,6 +18,7 @@ mod as_use_after_free;
 mod limits;
 mod scene;
 mod shader;
+mod vertex_return;
 
 pub fn all_tests(tests: &mut Vec<wgpu_test::GpuTestInitializer>) {
     as_aabb::all_tests(tests);
@@ -27,6 +28,7 @@ pub fn all_tests(tests: &mut Vec<wgpu_test::GpuTestInitializer>) {
     limits::all_tests(tests);
     scene::all_tests(tests);
     shader::all_tests(tests);
+    vertex_return::all_tests(tests);
 }
 
 fn acceleration_structure_limits() -> wgpu::Limits {

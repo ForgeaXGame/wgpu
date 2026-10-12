@@ -1905,4 +1905,5 @@ pub enum ShaderModel {
     V6_7,
     V6_8,
     V6_9,
+    V6_10,
 }

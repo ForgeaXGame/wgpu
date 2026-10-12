@@ -408,7 +408,15 @@ fn compile_dxc(
             .avoid_shader_debug_info
     {
         compile_args.push(Dxc::DXC_ARG_DEBUG);
-        compile_args.push(Dxc::DXC_ARG_SKIP_OPTIMIZATIONS);
+        if device
+            .features
+            .contains(wgt::Features::EXPERIMENTAL_RAY_HIT_VERTEX_RETURN)
+        {
+            // Preview DXC leaves illegal BuiltInTrianglePositions insertvalue instructions at -Od/-O0.
+            compile_args.push(windows::core::w!("-O1"));
+        } else {
+            compile_args.push(Dxc::DXC_ARG_SKIP_OPTIMIZATIONS);
+        }
     }
 
     if device

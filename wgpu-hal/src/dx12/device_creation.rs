@@ -85,6 +85,14 @@ impl DeviceFactory {
         }
         .map_err(DeviceFactoryError::CreateDeviceFactory)?;
 
+        if agility_sdk.experimental_shader_models {
+            // Factory-scoped opt-in; never enable experiments on the system runtime.
+            const SHADER_MODELS: windows::core::GUID =
+                windows::core::GUID::from_u128(0x76f5573e_f13a_40f5_b297_81ce9e18933f);
+            unsafe { factory.EnableExperimentalFeatures(1, &SHADER_MODELS, None, None) }
+                .map_err(DeviceFactoryError::EnableExperimentalShaderModels)?;
+        }
+
         Ok(factory)
     }
 
@@ -133,6 +141,10 @@ impl DeviceFactory {
             } else {
                 log::warn!("Failed to enable GPU-based validation");
             }
+            // This backend uses ResourceBarrier, so validate its legacy states directly.
+            if let Ok(debug6) = debug_controller.cast::<Direct3D12::ID3D12Debug6>() {
+                unsafe { debug6.SetForceLegacyBarrierValidation(true) }
+            }
         }
     }
 
@@ -173,4 +185,6 @@ enum DeviceFactoryError {
     InvalidPath,
     #[error("CreateDeviceFactory failed: {0}")]
     CreateDeviceFactory(windows::core::Error),
+    #[error("EnableExperimentalFeatures(D3D12ExperimentalShaderModels) failed: {0}")]
+    EnableExperimentalShaderModels(windows::core::Error),
 }

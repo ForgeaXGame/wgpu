@@ -390,8 +390,15 @@ pub fn map_depth_stencil(ds: &wgt::DepthStencilState) -> Direct3D12::D3D12_DEPTH
 pub(crate) fn map_acceleration_structure_build_flags(
     flags: wgt::AccelerationStructureFlags,
     mode: Option<crate::AccelerationStructureBuildMode>,
+    ty: Direct3D12::D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE,
 ) -> Direct3D12::D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAGS {
     let mut d3d_flags = Default::default();
+    if ty == Direct3D12::D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL
+        && flags.contains(wgt::AccelerationStructureFlags::ALLOW_RAY_HIT_VERTEX_RETURN)
+    {
+        // ALLOW_DATA_ACCESS (Agility 720+, absent from windows-rs 0.62) is BLAS-only.
+        d3d_flags |= Direct3D12::D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAGS(0x100);
+    }
     if flags.contains(wgt::AccelerationStructureFlags::ALLOW_COMPACTION) {
         d3d_flags |=
             Direct3D12::D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_COMPACTION;
@@ -464,4 +471,38 @@ pub(crate) const fn make_shader_component_mapping(
             | Direct3D12::D3D12_SHADER_COMPONENT_MAPPING_ALWAYS_SET_BIT_AVOIDING_ZEROMEM_MISTAKES
                 as i32,
     )
+}
+
+#[cfg(test)]
+mod vertex_return_tests {
+    use super::*;
+
+    #[test]
+    fn data_access_is_blas_only_and_preserves_update_flags() {
+        let flags = wgt::AccelerationStructureFlags::ALLOW_RAY_HIT_VERTEX_RETURN
+            | wgt::AccelerationStructureFlags::ALLOW_UPDATE;
+        for (ty, data_access) in [
+            (
+                Direct3D12::D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL,
+                0x100,
+            ),
+            (
+                Direct3D12::D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL,
+                0,
+            ),
+        ] {
+            let actual = map_acceleration_structure_build_flags(
+                flags,
+                Some(crate::AccelerationStructureBuildMode::Update),
+                ty,
+            );
+            assert_eq!(actual.0 & 0x100, data_access);
+            assert!(actual.contains(
+                Direct3D12::D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_UPDATE
+            ));
+            assert!(actual.contains(
+                Direct3D12::D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PERFORM_UPDATE
+            ));
+        }
+    }
 }

@@ -2565,7 +2565,7 @@ impl crate::Device for super::Device {
         let acceleration_structure_inputs =
             Direct3D12::D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS {
                 Type: ty,
-                Flags: conv::map_acceleration_structure_build_flags(desc.flags, None),
+                Flags: conv::map_acceleration_structure_build_flags(desc.flags, None, ty),
                 NumDescs: num_desc,
                 DescsLayout: Direct3D12::D3D12_ELEMENTS_LAYOUT_ARRAY,
                 Anonymous: inputs0,
