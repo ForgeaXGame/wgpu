@@ -1,5 +1,9 @@
 use super::*;
 
+#[cfg(all(test, feature = "wgsl-in"))]
+#[path = "depth_load_tests.rs"]
+mod depth_load_tests;
+
 /// Writer responsible for all code generation.
 #[expect(missing_debug_implementations, reason = "would be way too verbose?")]
 pub struct Writer<'a, W> {
@@ -45,6 +49,8 @@ pub struct Writer<'a, W> {
     varying: crate::FastHashMap<String, VaryingLocation>,
     /// Number of user-defined clip planes. Only non-zero for vertex shaders.
     clip_distance_count: u32,
+    /// Depth loads use ordinary samplers; shadow samplers cannot be texel-fetched.
+    depth_load_only: bool,
 }
 
 impl<'a, W: Write> Writer<'a, W> {
@@ -114,12 +120,54 @@ impl<'a, W: Write> Writer<'a, W> {
             continue_ctx: back::continue_forward::ContinueCtx::default(),
             varying: Default::default(),
             clip_distance_count: 0,
+            depth_load_only: false,
         };
+
+        let mut loads_depth = false;
+        let mut samples_depth = false;
+        let functions = module.functions.iter().filter_map(|(handle, function)| {
+            this.writes_function(handle)
+                .then_some((function, &info[handle]))
+        });
+        for (function, info) in functions.chain(core::iter::once((
+            &this.entry_point.function,
+            info.get_entry_point(ep_idx),
+        ))) {
+            for (_, expression) in function.expressions.iter() {
+                let (image, is_load) = match *expression {
+                    crate::Expression::ImageLoad { image, .. } => (image, true),
+                    crate::Expression::ImageSample { image, .. } => (image, false),
+                    _ => continue,
+                };
+                if matches!(
+                    *info[image].ty.inner_with(&module.types),
+                    TypeInner::Image {
+                        class: crate::ImageClass::Depth { .. },
+                        ..
+                    }
+                ) {
+                    loads_depth |= is_load;
+                    samples_depth |= !is_load;
+                }
+            }
+        }
+        this.depth_load_only = loads_depth && !samples_depth;
 
         // Find all features required to print this module
         this.collect_required_features()?;
 
         Ok(this)
+    }
+
+    fn writes_function(&self, handle: Handle<crate::Function>) -> bool {
+        let ep_info = self.info.get_entry_point(self.entry_point_idx as usize);
+        let info = &self.info[handle];
+        (self
+            .options
+            .writer_flags
+            .contains(WriterFlags::INCLUDE_UNUSED_ITEMS)
+            || ep_info.dominates_global_use(info))
+            && info.available_stages.contains(ep_info.available_stages)
     }
 
     /// Writes the [`Module`](crate::Module) as glsl to the output
@@ -417,24 +465,11 @@ impl<'a, W: Write> Writer<'a, W> {
         for (handle, function) in self.module.functions.iter() {
             // Check that the function doesn't use globals that aren't supported
             // by the current entry point
-            if !include_unused && !ep_info.dominates_global_use(&self.info[handle]) {
+            if !self.writes_function(handle) {
                 continue;
             }
 
             let fun_info = &self.info[handle];
-
-            // Skip functions that that are not compatible with this entry point's stage.
-            //
-            // When validation is enabled, it rejects modules whose entry points try to call
-            // incompatible functions, so if we got this far, then any functions incompatible
-            // with our selected entry point must not be used.
-            //
-            // When validation is disabled, `fun_info.available_stages` is always just
-            // `ShaderStages::all()`, so this will write all functions in the module, and
-            // the downstream GLSL compiler will catch any problems.
-            if !fun_info.available_stages.contains(ep_info.available_stages) {
-                continue;
-            }
 
             // Write the function
             self.write_function(back::FunctionType::Function(handle), function, fun_info)?;
@@ -596,6 +631,7 @@ impl<'a, W: Write> Writer<'a, W> {
             Ic::Sampled { kind, multi: true } => ("sampler", S { kind, width: 4 }, "MS", ""),
             Ic::Sampled { kind, multi: false } => ("sampler", S { kind, width: 4 }, "", ""),
             Ic::Depth { multi: true } => ("sampler", float, "MS", ""),
+            Ic::Depth { multi: false } if self.depth_load_only => ("sampler", float, "", ""),
             Ic::Depth { multi: false } => ("sampler", float, "", "Shadow"),
             Ic::Storage { format, .. } => ("image", format.into(), "", ""),
             Ic::External => unimplemented!(),
@@ -4086,33 +4122,35 @@ impl<'a, W: Write> Writer<'a, W> {
 
         // Get the name of the function to be used for the load operation
         // and the policy to be used with it.
-        let (fun_name, policy) = match class {
-            // Sampled images inherit the policy from the user passed policies
-            crate::ImageClass::Sampled { .. } => ("texelFetch", self.policies.image_load),
-            crate::ImageClass::Storage { .. } => {
-                // OpenGL ES 3.1 mentions in Chapter "8.22 Texture Image Loads and Stores" that:
-                // "Invalid image loads will return a vector where the value of R, G, and B components
-                // is 0 and the value of the A component is undefined."
-                //
-                // OpenGL 4.2 Core mentions in Chapter "3.9.20 Texture Image Loads and Stores" that:
-                // "Invalid image loads will return zero."
-                //
-                // So, we only inject bounds checks for ES
-                let policy = if self.options.version.is_es() {
-                    self.policies.image_load
-                } else {
-                    proc::BoundsCheckPolicy::Unchecked
-                };
-                ("imageLoad", policy)
-            }
-            // TODO: Is there even a function for this?
-            crate::ImageClass::Depth { multi: _ } => {
-                return Err(Error::Custom(
-                    "WGSL `textureLoad` from depth textures is not supported in GLSL".to_string(),
-                ))
-            }
-            crate::ImageClass::External => unimplemented!(),
-        };
+        let (fun_name, policy) =
+            match class {
+                // Sampled images inherit the policy from the user passed policies
+                crate::ImageClass::Sampled { .. } => ("texelFetch", self.policies.image_load),
+                crate::ImageClass::Storage { .. } => {
+                    // OpenGL ES 3.1 mentions in Chapter "8.22 Texture Image Loads and Stores" that:
+                    // "Invalid image loads will return a vector where the value of R, G, and B components
+                    // is 0 and the value of the A component is undefined."
+                    //
+                    // OpenGL 4.2 Core mentions in Chapter "3.9.20 Texture Image Loads and Stores" that:
+                    // "Invalid image loads will return zero."
+                    //
+                    // So, we only inject bounds checks for ES
+                    let policy = if self.options.version.is_es() {
+                        self.policies.image_load
+                    } else {
+                        proc::BoundsCheckPolicy::Unchecked
+                    };
+                    ("imageLoad", policy)
+                }
+                crate::ImageClass::Depth { .. } if self.depth_load_only => {
+                    ("texelFetch", self.policies.image_load)
+                }
+                crate::ImageClass::Depth { multi: _ } => return Err(Error::Custom(
+                    "GLSL does not support mixing depth texture loads and sampling in one shader"
+                        .to_string(),
+                )),
+                crate::ImageClass::External => unimplemented!(),
+            };
 
         // openGL es doesn't have 1D images so we need workaround it
         let tex_1d_hack = dim == IDim::D1 && self.options.version.is_es();
@@ -4296,6 +4334,9 @@ impl<'a, W: Write> Writer<'a, W> {
 
         // Close the image load function.
         write!(self.out, ")")?;
+        if matches!(class, crate::ImageClass::Depth { .. }) {
+            write!(self.out, ".x")?;
+        }
 
         // If we were using the `ReadZeroSkipWrite` policy we need to end the first branch
         // (which is taken if the condition is `true`) with a colon (`:`) and write the
@@ -4303,23 +4344,25 @@ impl<'a, W: Write> Writer<'a, W> {
         if let proc::BoundsCheckPolicy::ReadZeroSkipWrite = policy {
             // Get the kind of the output value.
             let kind = match class {
-                // Only sampled images can reach here since storage images
-                // don't need bounds checks and depth images aren't implemented
                 crate::ImageClass::Sampled { kind, .. } => kind,
+                crate::ImageClass::Depth { .. } => crate::ScalarKind::Float,
                 _ => unreachable!(),
             };
 
             // End the first branch
             write!(self.out, " : ")?;
             // Write the 0 value
-            write!(
-                self.out,
-                "{}vec4(",
-                glsl_scalar(crate::Scalar { kind, width: 4 })?.prefix,
-            )?;
-            self.write_zero_init_scalar(kind)?;
-            // Close the zero value constructor
-            write!(self.out, ")")?;
+            if matches!(class, crate::ImageClass::Depth { .. }) {
+                self.write_zero_init_scalar(kind)?;
+            } else {
+                write!(
+                    self.out,
+                    "{}vec4(",
+                    glsl_scalar(crate::Scalar { kind, width: 4 })?.prefix,
+                )?;
+                self.write_zero_init_scalar(kind)?;
+                write!(self.out, ")")?;
+            }
             // Close the parentheses surrounding our ternary
             write!(self.out, ")")?;
         }
