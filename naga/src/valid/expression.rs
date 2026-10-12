@@ -15,6 +15,8 @@ pub enum ExpressionError {
     InvalidBaseType(Handle<crate::Expression>),
     #[error("Accessing with index {0:?} can't be done")]
     InvalidIndexType(Handle<crate::Expression>),
+    #[error("Acceleration structure binding arrays require dynamically uniform indices")]
+    NonUniformAccelerationStructureIndex,
     #[error("Accessing {0:?} via a negative index is invalid")]
     NegativeIndex(Handle<crate::Expression>),
     #[error("Accessing index {1} is out of {0:?} bounds")]
