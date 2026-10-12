@@ -42,6 +42,8 @@ Bottom level categories:
 
 ## Unreleased
 
+- Preserve WebGL reversed-depth precision with `EXT_clip_control` zero-to-one depth when available; retain the Y flip and legacy depth conversion when the extension is absent.
+
 ### Added/New Features
 
 #### naga
