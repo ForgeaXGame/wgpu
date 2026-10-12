@@ -44,6 +44,8 @@ Bottom level categories:
 
 ### WebGL
 
+- Support depth texel loads in GLSL shaders without depth sampling, with nearest defaults for sampler-free depth fetches; retain explicit rejection of mixed depth loads and sampling.
+
 - Preserve buffer-copy bytes across index and non-index buffer roles, including index readback.
 - Copy cubemap faces and mip levels to buffers instead of silently returning zero readback data.
 

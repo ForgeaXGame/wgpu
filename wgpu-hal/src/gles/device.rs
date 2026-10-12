@@ -926,21 +926,20 @@ impl crate::Device for super::Device {
 
             unsafe { gl.bind_texture(target, Some(raw)) };
             //Note: this has to be done before defining the storage!
-            match desc.format.sample_type(None, Some(self.shared.features)) {
-                Some(
-                    wgt::TextureSampleType::Float { filterable: false }
-                    | wgt::TextureSampleType::Uint
-                    | wgt::TextureSampleType::Sint,
-                ) => {
-                    // reset default filtering mode
-                    unsafe {
-                        gl.tex_parameter_i32(target, glow::TEXTURE_MIN_FILTER, glow::NEAREST as i32)
-                    };
-                    unsafe {
-                        gl.tex_parameter_i32(target, glow::TEXTURE_MAG_FILTER, glow::NEAREST as i32)
-                    };
+            if desc.format.is_depth_stencil_format()
+                || matches!(
+                    desc.format.sample_type(None, Some(self.shared.features)),
+                    Some(
+                        wgt::TextureSampleType::Float { filterable: false }
+                            | wgt::TextureSampleType::Uint
+                            | wgt::TextureSampleType::Sint
+                    )
+                )
+            {
+                unsafe {
+                    gl.tex_parameter_i32(target, glow::TEXTURE_MIN_FILTER, glow::NEAREST as i32);
+                    gl.tex_parameter_i32(target, glow::TEXTURE_MAG_FILTER, glow::NEAREST as i32);
                 }
-                _ => {}
             }
 
             if conv::is_layered_target(target) {
