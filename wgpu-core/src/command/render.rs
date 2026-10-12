@@ -3605,6 +3605,17 @@ fn execute_bundle(
         );
     }
 
+    // The stencil reference is pass state that bundled draws read, but
+    // `set_stencil_reference` reaches the HAL only while a stencil pipeline is
+    // bound and bundle replay binds pipelines without re-applying it.
+    unsafe {
+        state
+            .pass
+            .base
+            .raw_encoder
+            .set_stencil_reference(state.stencil_reference);
+    }
+
     unsafe {
         bundle.execute(
             state.pass.base.raw_encoder,

@@ -494,6 +494,7 @@ impl<W> Writer<'_, W> {
             entry_point,
             entry_point_idx,
             ref policies,
+            ref plain_depth_images,
             ..
         } = self;
 
@@ -546,7 +547,10 @@ impl<W> Writer<'_, W> {
                         }
                     }
                 }
-                Expression::ImageSample { image, level, offset, .. } => {
+                Expression::ImageSample { image, level, offset, depth_ref, .. } => {
+                    if depth_ref.is_none() && matches!(expressions[image], Expression::GlobalVariable(global) if plain_depth_images.contains(&global)) {
+                        continue;
+                    }
                     if let TypeInner::Image {
                         dim,
                         arrayed,

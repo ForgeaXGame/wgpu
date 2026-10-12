@@ -42,6 +42,9 @@ Bottom level categories:
 
 ## Unreleased
 
+- GLSL keeps non-comparison depth sampling/loading on plain samplers while preserving independent shadow-comparison globals.
+- GLES render bundles retain the current pass stencil reference across pipeline binds and reset it at the next pass.
+
 - Preserve WebGL reversed-depth precision with `EXT_clip_control` zero-to-one depth when available; retain the Y flip and legacy depth conversion when the extension is absent.
 
 ### Added/New Features
