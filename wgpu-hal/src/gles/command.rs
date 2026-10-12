@@ -500,6 +500,9 @@ impl crate::CommandEncoder for super::CommandEncoder {
         desc: &crate::RenderPassDescriptor<super::QuerySet, super::TextureView>,
     ) -> Result<(), crate::DeviceError> {
         debug_assert!(self.state.end_of_pass_timestamp.is_none());
+        // Each render pass starts at the WebGPU default stencil reference.
+        self.state.stencil.front.reference = 0;
+        self.state.stencil.back.reference = 0;
         if let Some(ref t) = desc.timestamp_writes {
             if let Some(index) = t.beginning_of_pass_write_index {
                 unsafe { self.write_timestamp(t.query_set, index) }
@@ -950,7 +953,13 @@ impl crate::CommandEncoder for super::CommandEncoder {
         }
         if let Some(ref stencil) = pipeline.stencil {
             aspects |= crate::FormatAspects::STENCIL;
+            // The reference is pass dynamic state (`set_stencil_reference`); a
+            // pipeline bind, including one replayed from a render bundle, keeps it.
+            let front_reference = self.state.stencil.front.reference;
+            let back_reference = self.state.stencil.back.reference;
             self.state.stencil = stencil.clone();
+            self.state.stencil.front.reference = front_reference;
+            self.state.stencil.back.reference = back_reference;
             self.rebind_stencil_func();
             if stencil.front.ops == stencil.back.ops
                 && stencil.front.mask_write == stencil.back.mask_write

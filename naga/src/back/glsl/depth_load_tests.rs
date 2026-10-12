@@ -111,3 +111,53 @@ fn mixed_depth_load_and_comparison_is_explicitly_unsupported() {
     assert!(matches!(error, Error::Custom(message)
         if message == "GLSL does not support mixing depth texture loads and sampling in one shader"));
 }
+
+#[test]
+fn noncomparison_depth_samples_and_loads_use_scalar_plain_sampler_reads() {
+    for policy in [
+        proc::BoundsCheckPolicy::Unchecked,
+        proc::BoundsCheckPolicy::Restrict,
+        proc::BoundsCheckPolicy::ReadZeroSkipWrite,
+    ] {
+        let (output, _) = translate(
+            r#"
+@group(0) @binding(0) var depth: texture_depth_2d;
+@group(0) @binding(1) var linearSampler: sampler;
+@fragment fn main() -> @location(0) vec2<f32> {
+    return vec2<f32>(textureSampleLevel(depth, linearSampler, vec2<f32>(0.5), 0),
+        textureLoad(depth, vec2<i32>(0), 0));
+}
+"#,
+            policy,
+        )
+        .unwrap();
+        assert!(output.contains("sampler2D "));
+        assert!(!output.contains("Shadow"));
+        assert!(output.contains("textureLod("));
+        assert!(output.contains("texelFetch("));
+        assert_eq!(output.matches(").x").count(), 2);
+    }
+}
+
+#[test]
+fn independent_depth_globals_keep_plain_and_comparison_sampler_types() {
+    let (output, _) = translate(
+        r#"
+@group(0) @binding(0) var depth: texture_depth_2d;
+@group(0) @binding(1) var linearSampler: sampler;
+@group(0) @binding(2) var shadow: texture_depth_2d;
+@group(0) @binding(3) var comparison: sampler_comparison;
+@fragment fn main() -> @location(0) vec3<f32> {
+    return vec3<f32>(textureSampleLevel(depth, linearSampler, vec2<f32>(0.5), 0),
+        textureLoad(depth, vec2<i32>(0), 0),
+        textureSampleCompareLevel(shadow, comparison, vec2<f32>(0.5), 0.5));
+}
+"#,
+        proc::BoundsCheckPolicy::ReadZeroSkipWrite,
+    )
+    .unwrap();
+    assert_eq!(output.matches("sampler2D ").count(), 1);
+    assert_eq!(output.matches("sampler2DShadow ").count(), 1);
+    assert_eq!(output.matches("texelFetch(").count(), 1);
+    assert_eq!(output.matches(").x").count(), 2);
+}

@@ -55,6 +55,109 @@ pub struct Writer<'a, W> {
     clip_distance_count: u32,
     /// Depth loads use ordinary samplers; shadow samplers cannot be texel-fetched.
     depth_load_only: bool,
+    /// Non-comparison depth globals use ordinary samplers even beside shadow globals.
+    pub(in crate::back::glsl) plain_depth_images: crate::FastHashSet<Handle<crate::GlobalVariable>>,
+}
+
+/// Collects the non-multisampled depth image globals that `entry_point` reads only
+/// without a depth reference.
+///
+/// GLSL samples a `sampler*Shadow` exclusively through comparison overloads, so a
+/// WGSL `textureSample` or `textureLoad` on such a global has no valid translation.
+/// Declaring these globals as plain float samplers keeps those reads valid; the
+/// first component carries the depth value. Globals that are also compared, or are
+/// passed to functions whose parameters keep the `Shadow` type, are excluded.
+fn plain_depth_images(
+    module: &crate::Module,
+    entry_point: &crate::EntryPoint,
+) -> crate::FastHashSet<Handle<crate::GlobalVariable>> {
+    fn depth_global(
+        module: &crate::Module,
+        expressions: &crate::Arena<crate::Expression>,
+        image: Handle<crate::Expression>,
+    ) -> Option<Handle<crate::GlobalVariable>> {
+        let crate::Expression::GlobalVariable(global) = expressions[image] else {
+            return None;
+        };
+        matches!(
+            module.types[module.global_variables[global].ty].inner,
+            TypeInner::Image {
+                class: crate::ImageClass::Depth { multi: false },
+                ..
+            }
+        )
+        .then_some(global)
+    }
+    fn call_arguments(
+        module: &crate::Module,
+        func: &crate::Function,
+        block: &crate::Block,
+        excluded: &mut crate::FastHashSet<Handle<crate::GlobalVariable>>,
+    ) {
+        for statement in block.iter() {
+            match *statement {
+                crate::Statement::Call { ref arguments, .. } => {
+                    excluded.extend(
+                        arguments
+                            .iter()
+                            .filter_map(|&arg| depth_global(module, &func.expressions, arg)),
+                    );
+                }
+                crate::Statement::Block(ref inner) => call_arguments(module, func, inner, excluded),
+                crate::Statement::If {
+                    ref accept,
+                    ref reject,
+                    ..
+                } => {
+                    call_arguments(module, func, accept, excluded);
+                    call_arguments(module, func, reject, excluded);
+                }
+                crate::Statement::Switch { ref cases, .. } => {
+                    for case in cases {
+                        call_arguments(module, func, &case.body, excluded);
+                    }
+                }
+                crate::Statement::Loop {
+                    ref body,
+                    ref continuing,
+                    ..
+                } => {
+                    call_arguments(module, func, body, excluded);
+                    call_arguments(module, func, continuing, excluded);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let mut plain = crate::FastHashSet::default();
+    let mut excluded = crate::FastHashSet::default();
+    let functions = module
+        .functions
+        .iter()
+        .map(|(_, func)| func)
+        .chain(core::iter::once(&entry_point.function));
+    for func in functions {
+        for (_, expression) in func.expressions.iter() {
+            let (image, compared) = match *expression {
+                crate::Expression::ImageSample {
+                    image, depth_ref, ..
+                } => (image, depth_ref.is_some()),
+                crate::Expression::ImageLoad { image, .. } => (image, false),
+                _ => continue,
+            };
+            if let Some(global) = depth_global(module, &func.expressions, image) {
+                if compared {
+                    excluded.insert(global);
+                } else {
+                    plain.insert(global);
+                }
+            }
+        }
+        call_arguments(module, func, &func.body, &mut excluded);
+    }
+    plain.retain(|global| !excluded.contains(global));
+    plain
 }
 
 impl<'a, W: Write> Writer<'a, W> {
@@ -125,6 +228,7 @@ impl<'a, W: Write> Writer<'a, W> {
             varying: Default::default(),
             clip_distance_count: 0,
             depth_load_only: false,
+            plain_depth_images: plain_depth_images(module, &module.entry_points[ep_idx]),
         };
 
         let mut loads_depth = false;
@@ -384,8 +488,14 @@ impl<'a, W: Write> Writer<'a, W> {
                 TypeInner::Image {
                     mut dim,
                     arrayed,
-                    class,
+                    mut class,
                 } => {
+                    if self.plain_depth_images.contains(&handle) {
+                        class = crate::ImageClass::Sampled {
+                            kind: crate::ScalarKind::Float,
+                            multi: false,
+                        };
+                    }
                     // Gather the storage format if needed
                     let storage_format_access = match self.module.types[global.ty].inner {
                         TypeInner::Image {
@@ -2594,7 +2704,7 @@ impl<'a, W: Write> Writer<'a, W> {
                 depth_ref,
                 clamp_to_edge: _,
             } => {
-                let (dim, class, arrayed) = match *ctx.resolve_type(image, &self.module.types) {
+                let (dim, mut class, arrayed) = match *ctx.resolve_type(image, &self.module.types) {
                     TypeInner::Image {
                         dim,
                         class,
@@ -2603,6 +2713,13 @@ impl<'a, W: Write> Writer<'a, W> {
                     } => (dim, class, arrayed),
                     _ => unreachable!(),
                 };
+                let plain_depth = self.is_plain_depth_image(image, ctx);
+                if plain_depth {
+                    class = crate::ImageClass::Sampled {
+                        kind: crate::ScalarKind::Float,
+                        multi: false,
+                    };
+                }
                 let mut err = None;
                 if dim == crate::ImageDimension::Cube {
                     if offset.is_some() {
@@ -2760,8 +2877,11 @@ impl<'a, W: Write> Writer<'a, W> {
                     write!(self.out, ", {}", component as usize)?;
                 }
 
-                // End the function
-                write!(self.out, ")")?
+                // End the function. WGSL depth sampling yields one scalar.
+                write!(self.out, ")")?;
+                if plain_depth && gather.is_none() {
+                    write!(self.out, ".x")?;
+                }
             }
             Expression::ImageLoad {
                 image,
@@ -4154,7 +4274,9 @@ impl<'a, W: Write> Writer<'a, W> {
                     };
                     ("imageLoad", policy)
                 }
-                crate::ImageClass::Depth { .. } if self.depth_load_only => {
+                crate::ImageClass::Depth { .. }
+                    if self.depth_load_only || self.is_plain_depth_image(image, ctx) =>
+                {
                     ("texelFetch", self.policies.image_load)
                 }
                 crate::ImageClass::Depth { multi: _ } => return Err(Error::Custom(
@@ -4380,6 +4502,14 @@ impl<'a, W: Write> Writer<'a, W> {
         }
 
         Ok(())
+    }
+
+    fn is_plain_depth_image(
+        &self,
+        image: Handle<crate::Expression>,
+        ctx: &back::FunctionCtx,
+    ) -> bool {
+        matches!(ctx.expressions[image], crate::Expression::GlobalVariable(global) if self.plain_depth_images.contains(&global))
     }
 
     fn write_named_expr(
