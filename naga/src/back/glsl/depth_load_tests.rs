@@ -124,7 +124,7 @@ fn noncomparison_depth_samples_and_loads_use_scalar_plain_sampler_reads() {
 @group(0) @binding(0) var depth: texture_depth_2d;
 @group(0) @binding(1) var linearSampler: sampler;
 @fragment fn main() -> @location(0) vec2<f32> {
-    return vec2<f32>(textureSampleLevel(depth, linearSampler, vec2<f32>(0.5), 0.0),
+    return vec2<f32>(textureSampleLevel(depth, linearSampler, vec2<f32>(0.5), 0),
         textureLoad(depth, vec2<i32>(0), 0));
 }
 "#,
@@ -148,7 +148,7 @@ fn independent_depth_globals_keep_plain_and_comparison_sampler_types() {
 @group(0) @binding(2) var shadow: texture_depth_2d;
 @group(0) @binding(3) var comparison: sampler_comparison;
 @fragment fn main() -> @location(0) vec3<f32> {
-    return vec3<f32>(textureSampleLevel(depth, linearSampler, vec2<f32>(0.5), 0.0),
+    return vec3<f32>(textureSampleLevel(depth, linearSampler, vec2<f32>(0.5), 0),
         textureLoad(depth, vec2<i32>(0), 0),
         textureSampleCompareLevel(shadow, comparison, vec2<f32>(0.5), 0.5));
 }
