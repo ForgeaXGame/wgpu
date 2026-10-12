@@ -54,6 +54,11 @@ Bottom level categories:
 
 ### Bug Fixes
 
+#### GLES / OpenGL
+
+- Preserve buffer-copy bytes across index and non-index buffer roles, including index readback.
+- Copy cubemap faces and mip levels to buffers instead of silently returning zero readback data.
+
 #### General
 
 - Preserve each texture subresource's first usage when merging compute passes, fixing missing transitions in storage-written mip chains.
