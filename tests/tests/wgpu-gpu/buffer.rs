@@ -63,7 +63,10 @@ static INDEX_ROLE_BUFFER_COPIES: GpuTestConfiguration = GpuTestConfiguration::ne
                     .unwrap();
                 let mut expected = vec![0; 32];
                 expected[4..20].copy_from_slice(&data[8..24]);
-                assert_eq!(&*readback.slice(..).get_mapped_range().unwrap(), expected.as_slice());
+                assert_eq!(
+                    &*readback.slice(..).get_mapped_range().unwrap(),
+                    expected.as_slice()
+                );
                 readback.unmap();
                 source.destroy();
                 destination.destroy();
