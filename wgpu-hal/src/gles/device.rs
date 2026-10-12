@@ -1296,6 +1296,11 @@ impl crate::Device for super::Device {
         let mut num_storage_buffers = 0u8;
 
         let mut writer_flags = glsl::WriterFlags::ADJUST_COORDINATE_SPACE;
+        #[cfg(webgl)]
+        writer_flags.set(
+            glsl::WriterFlags::ZERO_TO_ONE_DEPTH,
+            self.shared.context.uses_zero_to_one_depth(),
+        );
         writer_flags.set(
             glsl::WriterFlags::TEXTURE_SHADOW_LOD,
             self.shared

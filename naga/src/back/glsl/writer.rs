@@ -4,6 +4,10 @@ use super::*;
 #[path = "depth_load_tests.rs"]
 mod depth_load_tests;
 
+#[cfg(all(test, feature = "wgsl-in"))]
+#[path = "coordinate_space_tests.rs"]
+mod coordinate_space_tests;
+
 /// Writer responsible for all code generation.
 #[expect(missing_debug_implementations, reason = "would be way too verbose?")]
 pub struct Writer<'a, W> {
@@ -1996,10 +2000,18 @@ impl<'a, W: Write> Writer<'a, W> {
                                 .writer_flags
                                 .contains(WriterFlags::ADJUST_COORDINATE_SPACE)
                         {
-                            writeln!(
-                                self.out,
-                                "gl_Position.yz = vec2(-gl_Position.y, gl_Position.z * 2.0 - gl_Position.w);",
-                            )?;
+                            if self
+                                .options
+                                .writer_flags
+                                .contains(WriterFlags::ZERO_TO_ONE_DEPTH)
+                            {
+                                writeln!(self.out, "gl_Position.y = -gl_Position.y;")?;
+                            } else {
+                                writeln!(
+                                    self.out,
+                                    "gl_Position.yz = vec2(-gl_Position.y, gl_Position.z * 2.0 - gl_Position.w);",
+                                )?;
+                            }
                             write!(self.out, "{level}")?;
                         }
 

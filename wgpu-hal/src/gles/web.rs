@@ -6,15 +6,49 @@ use wasm_bindgen::{JsCast, JsValue};
 
 use super::TextureFormatDesc;
 
+#[wasm_bindgen::prelude::wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(extends = js_sys::Object)]
+    #[derive(Debug, Clone)]
+    type ClipControl;
+
+    #[wasm_bindgen(method, js_name = clipControlEXT)]
+    fn clip_control(this: &ClipControl, origin: u32, depth: u32);
+}
+
 /// A wrapper around a [`glow::Context`] to provide a fake `lock()` api that makes it compatible
 /// with the `AdapterContext` API from the EGL implementation.
 #[derive(Debug)]
 pub struct AdapterContext {
     pub glow_context: glow::Context,
     pub webgl2_context: web_sys::WebGl2RenderingContext,
+    clip_control: Option<ClipControl>,
 }
 
 impl AdapterContext {
+    fn new(webgl2_context: web_sys::WebGl2RenderingContext) -> Self {
+        let clip_control = webgl2_context
+            .get_extension("EXT_clip_control")
+            .ok()
+            .flatten()
+            .map(JsCast::unchecked_into);
+        Self {
+            glow_context: glow::Context::from_webgl2_context(webgl2_context.clone()),
+            webgl2_context,
+            clip_control,
+        }
+    }
+
+    pub(super) fn uses_zero_to_one_depth(&self) -> bool {
+        self.clip_control.is_some()
+    }
+
+    pub(super) fn reset_clip_control(&self) {
+        if let Some(extension) = &self.clip_control {
+            extension.clip_control(glow::LOWER_LEFT, glow::ZERO_TO_ONE);
+        }
+    }
+
     pub fn is_owned(&self) -> bool {
         false
     }
@@ -125,14 +159,9 @@ impl crate::Instance for Instance {
         surface_hint: Option<&Surface>,
     ) -> Vec<crate::ExposedAdapter<super::Api>> {
         if let Some(surface_hint) = surface_hint {
-            let gl = glow::Context::from_webgl2_context(surface_hint.webgl2_context.clone());
-
             unsafe {
                 super::Adapter::expose(
-                    AdapterContext {
-                        glow_context: gl,
-                        webgl2_context: surface_hint.webgl2_context.clone(),
-                    },
+                    AdapterContext::new(surface_hint.webgl2_context.clone()),
                     self.options.clone(),
                 )
             }
@@ -192,16 +221,7 @@ impl super::Adapter {
         webgl2_context: web_sys::WebGl2RenderingContext,
         options: wgt::GlBackendOptions,
     ) -> Option<crate::ExposedAdapter<super::Api>> {
-        let glow_context = glow::Context::from_webgl2_context(webgl2_context.clone());
-        unsafe {
-            Self::expose(
-                AdapterContext {
-                    glow_context,
-                    webgl2_context,
-                },
-                options,
-            )
-        }
+        unsafe { Self::expose(AdapterContext::new(webgl2_context), options) }
     }
 
     pub fn adapter_context(&self) -> &AdapterContext {

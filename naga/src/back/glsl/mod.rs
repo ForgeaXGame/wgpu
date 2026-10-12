@@ -150,7 +150,8 @@ bitflags::bitflags! {
     #[cfg_attr(feature = "deserialize", derive(serde::Deserialize))]
     #[derive(Clone, Copy, Debug, Eq, PartialEq)]
     pub struct WriterFlags: u32 {
-        /// Flip output Y and extend Z from (0, 1) to (-1, 1).
+        /// Flip output Y and extend Z from (0, 1) to (-1, 1), unless
+        /// `ZERO_TO_ONE_DEPTH` matches the host's clip-control state.
         const ADJUST_COORDINATE_SPACE = 0x1;
         /// Supports GL_EXT_texture_shadow_lod on the host, which provides
         /// additional functions on shadows and arrays of shadows.
@@ -169,6 +170,10 @@ bitflags::bitflags! {
         /// The variable gl_PointSize is intended for a shader to write the size of the point to be rasterized. It is measured in pixels.
         /// If gl_PointSize is not written to, its value is undefined in subsequent pipe stages.
         const FORCE_POINT_SIZE = 0x20;
+        /// The host clips depth in (0, 1). Preserve output Z when adjusting
+        /// coordinates to avoid the precision loss of the (0, 1) to (-1, 1)
+        /// conversion. This does not change the output Y adjustment.
+        const ZERO_TO_ONE_DEPTH = 0x40;
     }
 }
 

@@ -86,6 +86,10 @@ impl super::Queue {
     }
 
     unsafe fn reset_state(&self, gl: &glow::Context) {
+        // External users may have changed clip control between submissions.
+        // Restore the depth convention used by this context's GLSL writer.
+        #[cfg(webgl)]
+        self.shared.context.reset_clip_control();
         unsafe { gl.use_program(None) };
         unsafe { gl.bind_framebuffer(glow::FRAMEBUFFER, None) };
         unsafe { gl.disable(glow::DEPTH_TEST) };
