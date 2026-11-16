@@ -84,6 +84,7 @@ Bottom level categories:
 
 #### naga
 
+- Reset HLSL ray-query tracking on reinitialization, including after a completed or invalid traversal.
 - Validate dynamically uniform acceleration-structure array indices without panicking, and reject unsupported non-uniform indices with a structured error.
 
 #### Validation
