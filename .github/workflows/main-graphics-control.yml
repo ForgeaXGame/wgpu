@@ -1,0 +1,73 @@
+name: WGPU main focused graphics control
+on: push
+permissions:
+  contents: read
+env:
+  REPO_MSRV: "1.93"
+  CARGO_INCREMENTAL: false
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+  RUST_BACKTRACE: full
+  DENO_WEBGPU_STRICT_COMPLIANCE: 1
+  LVP_POISON_MEMORY: true
+jobs:
+  windows-cts:
+    runs-on: windows-2022
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install exact CI Rust toolchain
+        shell: bash
+        run: |
+          rustup toolchain install 1.93 --no-self-update --profile=minimal --target x86_64-pc-windows-msvc --component llvm-tools
+          rustup override set 1.93
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-llvm-cov
+      - name: Set CI profile and coverage environment
+        shell: bash
+        run: |
+          mkdir -p .cargo
+          printf '\n[profile.dev]\ndebug = "line-tables-only"\n' >> .cargo/config.toml
+          cargo llvm-cov --no-cfg-coverage show-env | while read -r assignment; do
+            key="${assignment%%=*}"
+            eval "$assignment"
+            echo "$key=${!key}" >> "$GITHUB_ENV"
+          done
+      - uses: ./.github/actions/install-dxc
+      - uses: ./.github/actions/install-warp
+        with:
+          target-dir: target/debug
+      - name: Replay existing failing CTS selector on wgpu main
+        shell: bash
+        run: |
+          cargo --locked xtask cts --llvm-cov --backend dx12 \
+            'webgpu:api,validation,capability_checks,limits,maxInterStageShaderVariables:createRenderPipeline,at_over:limitTest="atDefault";*'
+  linux-mesa:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install exact CI Rust toolchain
+        run: |
+          rustup toolchain install 1.93 --no-self-update --profile=minimal
+          rustup override set 1.93
+      - uses: ./.github/actions/install-mesa
+      - name: Run existing failing GL texture test on wgpu main
+        env:
+          WGPU_BACKEND: gl
+          EGL_PLATFORM: surfaceless
+          LIBGL_ALWAYS_SOFTWARE: "1"
+          WGPU_INFO_SAVE_GPUCONFIG_REPORT: "1"
+          RUST_LOG: wgpu_test=info,wgpu_hal=warn
+        run: |
+          export XDG_RUNTIME_DIR="$(mktemp -d)"
+          cargo --locked test -p wgpu-info --features wgpu/gles generate_gpuconfig_report
+          grep '"backend": "Gl"' .gpuconfig
+          grep -i 'llvmpipe' .gpuconfig
+          set +e
+          cargo --locked test -p wgpu-test --test wgpu-gpu -- compute_pass_texture_first_use --nocapture 2>&1 | tee "$RUNNER_TEMP/wgpu-gl-control.log"
+          result=${PIPESTATUS[0]}
+          set -e
+          grep -E 'running [1-9][0-9]* test' "$RUNNER_TEMP/wgpu-gl-control.log"
+          exit "$result"
