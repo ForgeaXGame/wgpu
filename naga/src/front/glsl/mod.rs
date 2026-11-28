@@ -397,7 +397,7 @@ impl Frontend {
                         })
                 });
                 if let Some((name, _)) =
-                    unlinked.or(read.map(|(name, handle)| (name.as_str(), *handle)))
+                    unlinked.or(read.map(|&(ref name, handle)| (name.as_str(), handle)))
                 {
                     self.errors.push(Error {
                         kind: ErrorKind::SemanticError(

@@ -863,18 +863,16 @@ fn expressions() {
 
 /// Parses `source` in the WebGL dialect and returns the module with its
 /// located interface as `(name, location, is_input)`.
+/// A parsed WebGL stage and its host uniform interface.
+#[cfg(test)]
+type WebGlParse = (crate::Module, vec::Vec<(alloc::string::String, u32, bool)>);
+
 #[cfg(test)]
 fn webgl(
     stage: ShaderStage,
     options: super::WebGlOptions,
     source: &str,
-) -> Result<
-    (
-        crate::Module,
-        alloc::vec::Vec<(alloc::string::String, u32, bool)>,
-    ),
-    ParseErrors,
-> {
+) -> Result<WebGlParse, ParseErrors> {
     let mut frontend = Frontend::default();
     let module = frontend.parse_webgl(&Options::from(stage), &options, source)?;
     let interface = frontend
@@ -952,7 +950,7 @@ fn webgl_loose_interface() {
     let TypeInner::Struct { ref members, span } = module.types[block.ty].inner else {
         panic!("the uniform block is a struct");
     };
-    let layout: alloc::vec::Vec<_> = members
+    let layout: vec::Vec<_> = members
         .iter()
         .map(|member| (member.name.as_deref().unwrap(), member.offset))
         .collect();
@@ -1070,7 +1068,7 @@ fn webgl_host_uniforms() {
     let crate::TypeInner::Struct { ref members, .. } = *block else {
         panic!("uniform block")
     };
-    let names: alloc::vec::Vec<_> = members.iter().filter_map(|m| m.name.as_deref()).collect();
+    let names: vec::Vec<_> = members.iter().filter_map(|m| m.name.as_deref()).collect();
     assert_eq!(names, ["projectionMatrix"]);
     // Without a prelude there is no value to read.
     let errors = webgl(
@@ -1141,13 +1139,13 @@ fn webgl_stage_linking_and_errors() {
     let (_, f) = module
         .functions
         .iter()
-        .find(|(_, function)| function.name.as_deref() == Some("f"))
+        .find(|&(_, function)| function.name.as_deref() == Some("f"))
         .unwrap();
     assert_eq!(
         f.arguments
             .iter()
             .map(|a| a.name.as_deref())
-            .collect::<alloc::vec::Vec<_>>(),
+            .collect::<vec::Vec<_>>(),
         [Some("s"), Some("s_sampler"), Some("s_flipped")]
     );
     assert!(f
@@ -1158,9 +1156,9 @@ fn webgl_stage_linking_and_errors() {
     let (_, main) = module
         .functions
         .iter()
-        .find(|(_, function)| function.name.as_deref() == Some("main"))
+        .find(|&(_, function)| function.name.as_deref() == Some("main"))
         .unwrap();
-    let bools: alloc::vec::Vec<bool> = main
+    let bools: vec::Vec<bool> = main
         .expressions
         .iter()
         .filter_map(|(_, e)| match *e {
@@ -1223,7 +1221,7 @@ fn webgl_program_links_stages() {
     let (_, host) = module
         .functions
         .iter()
-        .find(|(_, function)| function.name.as_deref() == Some("host_vertex"))
+        .find(|&(_, function)| function.name.as_deref() == Some("host_vertex"))
         .unwrap();
     assert_eq!(host.arguments.len(), 2);
     assert!(host
@@ -1237,16 +1235,16 @@ fn webgl_program_links_stages() {
     );
 
     // One uniform block holds both stages' uniforms; `time` is declared twice and stored once.
-    let blocks: alloc::vec::Vec<_> = module
+    let blocks: vec::Vec<_> = module
         .global_variables
         .iter()
-        .filter(|(_, global)| global.space == crate::AddressSpace::Uniform)
+        .filter(|&(_, global)| global.space == crate::AddressSpace::Uniform)
         .collect();
     assert_eq!(blocks.len(), 1);
     let crate::TypeInner::Struct { ref members, .. } = module.types[blocks[0].1.ty].inner else {
         panic!("uniform block")
     };
-    let names: alloc::vec::Vec<_> = members
+    let names: vec::Vec<_> = members
         .iter()
         .map(|member| member.name.as_deref().unwrap())
         .collect();
@@ -1257,15 +1255,15 @@ fn webgl_program_links_stages() {
         module
             .global_variables
             .iter()
-            .find(|(_, global)| global.name.as_deref() == Some(name))
-            .and_then(|(_, global)| global.binding.clone())
+            .find(|&(_, global)| global.name.as_deref() == Some(name))
+            .and_then(|(_, global)| global.binding)
             .unwrap()
             .binding
     };
     assert_eq!((binding("map_sampler"), binding("map")), (1, 2));
 
     // The fragment stage reads each varying where the vertex stage wrote it.
-    let locations: alloc::vec::Vec<_> = frontend
+    let locations: vec::Vec<_> = frontend
         .interface(&module)
         .filter(|&(_, _, _, input)| input)
         .map(|(name, _, location, _)| (name.to_owned(), location))
@@ -1299,19 +1297,14 @@ fn webgl_program_links_stages() {
     )
     .contains("the fragment input \"vUv\" does not match a vertex output"));
     // A varying the vertex stage never writes links while nothing reads it, as in WebGL.
-    assert!(
-        Frontend::default()
-            .parse_webgl_program(
-                &Default::default(),
-                &options,
-                vertex,
-                "varying vec3 vNormal; void main() { gl_FragColor = vec4(1.0); }",
-            )
-            .map(|_| ())
-            .map_err(|errors| alloc::format!("{}", errors.errors[0].kind))
-            .unwrap_or_else(|message| panic!("{message}"))
-            == ()
-    );
+    if let Err(errors) = Frontend::default().parse_webgl_program(
+        &Default::default(),
+        &options,
+        vertex,
+        "varying vec3 vNormal; void main() { gl_FragColor = vec4(1.0); }",
+    ) {
+        panic!("{}", errors.errors[0].kind);
+    }
     assert!(message(
         vertex,
         "varying vec3 vNormal; void main() { gl_FragColor = vec4(vNormal, 1.0); }"
@@ -1360,14 +1353,14 @@ fn webgl_uniform_rows() {
     let (_, bound) = module
         .global_variables
         .iter()
-        .find(|(_, global)| global.space == crate::AddressSpace::Uniform)
+        .find(|&(_, global)| global.space == crate::AddressSpace::Uniform)
         .unwrap();
     assert_eq!(bound.name.as_deref(), Some("material"));
     let crate::TypeInner::Struct { ref members, span } = module.types[bound.ty].inner else {
         panic!("rows")
     };
     assert_eq!(module.types[bound.ty].name.as_deref(), Some("Material"));
-    let layout: alloc::vec::Vec<_> = members
+    let layout: vec::Vec<_> = members
         .iter()
         .map(|member| {
             let kind = match module.types[member.ty].inner {
@@ -1403,7 +1396,7 @@ fn webgl_uniform_rows() {
     let block = module
         .global_variables
         .iter()
-        .find(|(_, global)| global.name.as_deref() == Some("webgl_uniforms"))
+        .find(|&(_, global)| global.name.as_deref() == Some("webgl_uniforms"))
         .unwrap()
         .1;
     assert_eq!(block.space, crate::AddressSpace::Private);

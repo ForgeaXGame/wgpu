@@ -1551,7 +1551,7 @@ impl Frontend {
                 return;
             };
             let local = function.local_variables.append(
-                crate::LocalVariable {
+                LocalVariable {
                     name: Some("webgl_uniforms".into()),
                     ty: block_ty,
                     init: None,

@@ -1689,7 +1689,7 @@ impl StmtContext {
 
 /// Whether a WebGL sampler of this type can name a flipped image: only a
 /// plain 2D color sampler is ever declared over one.
-pub(super) fn webgl_flippable(inner: &TypeInner) -> bool {
+pub(super) const fn webgl_flippable(inner: &TypeInner) -> bool {
     matches!(
         *inner,
         TypeInner::Image {
