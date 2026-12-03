@@ -562,9 +562,9 @@ mod tests {
             Some(PathBuf::from("D:\\custom-cache"))
         );
         assert_eq!(
-            resolve_cache_dir_with(Some("1"), None, Some("C:\\Users\\Test\\AppData\\Local")),
+            resolve_cache_dir_with(Some("1"), None, Some("C:\\LocalAppData")),
             Some(
-                PathBuf::from("C:\\Users\\Test\\AppData\\Local")
+                PathBuf::from("C:\\LocalAppData")
                     .join("ForgeaX")
                     .join("dxil-cache")
             )
