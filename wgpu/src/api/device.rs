@@ -398,24 +398,6 @@ impl Device {
     ///    may use it (e.g. until any submitted command buffer that references
     ///    it has finished executing). If `drop_callback` is `Some`, it is
     ///    sufficient to keep the handle alive until the callback fires.
-    /// Wraps a `GPUExternalTexture` that the caller imported with
-    /// `GPUDevice.importExternalTexture` on the `GpuDevice` this `Device` wraps, so it can be
-    /// bound with [`BindingResource::ExternalTexture`]. The browser expires the handle; a bind
-    /// group that uses it must be created and used before that happens.
-    #[cfg(webgpu)]
-    #[must_use]
-    pub fn create_external_texture_from_webgpu_handle(
-        &self,
-        external_texture: webgpu::GpuExternalTexture,
-    ) -> ExternalTexture {
-        ExternalTexture {
-            inner: self
-                .inner
-                .as_webgpu()
-                .wrap_imported_external_texture(external_texture),
-        }
-    }
-
     #[cfg(webgpu)]
     #[must_use]
     pub fn create_texture_from_webgpu_handle(
@@ -435,6 +417,24 @@ impl Device {
                 view_formats: &[],
                 ..desc.clone()
             },
+        }
+    }
+
+    /// Wraps a `GPUExternalTexture` that the caller imported with
+    /// `GPUDevice.importExternalTexture` on the `GpuDevice` this `Device` wraps, so it can be
+    /// bound with [`BindingResource::ExternalTexture`]. The browser expires the handle; a bind
+    /// group that uses it must be created and used before that happens.
+    #[cfg(webgpu)]
+    #[must_use]
+    pub fn create_external_texture_from_webgpu_handle(
+        &self,
+        external_texture: webgpu::GpuExternalTexture,
+    ) -> ExternalTexture {
+        ExternalTexture {
+            inner: self
+                .inner
+                .as_webgpu()
+                .wrap_imported_external_texture(external_texture),
         }
     }
 
