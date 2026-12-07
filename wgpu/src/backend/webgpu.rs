@@ -1397,6 +1397,8 @@ pub struct WebTexture {
 
 #[derive(Debug, Clone)]
 pub struct WebExternalTexture {
+    /// The browser's `GPUExternalTexture`, imported by the caller.
+    pub(crate) inner: webgpu_sys::GpuExternalTexture,
     /// Unique identifier for this ExternalTexture.
     ident: crate::cmp::Identifier,
 }
@@ -1868,6 +1870,18 @@ impl WebDevice {
     ///
     /// The caller is responsible for asserting that `texture` was produced by
     /// the same underlying `GpuDevice` as `self`.
+    /// Wraps a `GPUExternalTexture` the caller imported on the same `GpuDevice`.
+    pub(crate) fn wrap_imported_external_texture(
+        &self,
+        external_texture: webgpu_sys::GpuExternalTexture,
+    ) -> dispatch::DispatchExternalTexture {
+        WebExternalTexture {
+            inner: external_texture,
+            ident: crate::cmp::Identifier::create(),
+        }
+        .into()
+    }
+
     pub(crate) fn wrap_external_texture(
         &self,
         texture: webgpu_sys::GpuTexture,
@@ -2241,8 +2255,11 @@ impl dispatch::DeviceInterface for WebDevice {
                 crate::BindingResource::AccelerationStructureArray(_) => {
                     unimplemented!("Raytracing not implemented for web")
                 }
-                crate::BindingResource::ExternalTexture(_) => {
-                    unimplemented!("ExternalTexture not implemented for web")
+                crate::BindingResource::ExternalTexture(external_texture) => {
+                    webgpu_sys::GpuBindGroupEntry::new_with_gpu_external_texture(
+                        binding.binding,
+                        &external_texture.inner.as_webgpu().inner,
+                    )
                 }
             })
             .collect::<Vec<webgpu_sys::GpuBindGroupEntry>>();
@@ -3030,12 +3047,12 @@ impl Drop for WebTexture {
 
 impl dispatch::ExternalTextureInterface for WebExternalTexture {
     fn destroy(&self) {
-        unimplemented!("ExternalTexture not implemented for web");
+        // The browser expires a GPUExternalTexture itself; there is nothing to destroy.
     }
 }
 impl Drop for WebExternalTexture {
     fn drop(&mut self) {
-        unimplemented!("ExternalTexture not implemented for web");
+        // Nothing to release: the browser owns the imported frame's lifetime.
     }
 }
 
