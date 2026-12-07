@@ -1228,7 +1228,8 @@ pub enum Canvas {
 pub struct BrowserGpuPropertyInaccessible;
 
 /// Returns the browser's gpu object or `Err(BrowserGpuPropertyInaccessible)` if
-/// the current context is neither the main thread nor a dedicated worker.
+/// the current context has no `navigator`: it is neither the main thread, a dedicated
+/// worker, nor another host that exposes `globalThis.navigator`.
 ///
 /// If WebGPU is not supported, the Gpu property may (!) be `undefined`,
 /// and so this function will return `Ok(None)`.
@@ -1253,7 +1254,16 @@ pub fn get_browser_gpu_property(
             .navigator();
         ext_bindings::NavigatorGpu::gpu(&navigator)
     } else {
-        return Err(BrowserGpuPropertyInaccessible);
+        // A host that is neither a page nor a worker (Node with a WebGPU binding, Deno)
+        // exposes the provider on `globalThis.navigator` when it has one.
+        let navigator = js_sys::Reflect::get(&global, &JsValue::from_str("navigator"))
+            .map_err(|_| BrowserGpuPropertyInaccessible)?;
+        if navigator.is_undefined() || navigator.is_null() {
+            return Err(BrowserGpuPropertyInaccessible);
+        }
+        js_sys::Reflect::get(&navigator, &JsValue::from_str("gpu"))
+            .map_err(|_| BrowserGpuPropertyInaccessible)?
+            .unchecked_into()
     };
     Ok(DefinedNonNullJsValue::new(maybe_undefined_gpu))
 }
