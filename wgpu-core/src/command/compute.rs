@@ -663,17 +663,39 @@ pub(super) fn encode_compute_pass(
 
     let device = parent_state.device;
 
-    // We automatically keep extending command buffers over time, and because
-    // we want to insert a command buffer _before_ what we're about to record,
-    // we need to make sure to close the previous one.
-    parent_state
-        .raw_encoder
-        .close_if_open()
-        .map_pass_err(pass_scope)?;
-    let raw_encoder = parent_state
-        .raw_encoder
-        .open_pass(base.label.as_deref())
-        .map_pass_err(pass_scope)?;
+    let is_metal = device.backend() == wgt::Backend::Metal;
+    let coalesce_in_open_cb = is_metal
+        && timestamp_writes.is_none()
+        && (!parent_state.texture_memory_actions.has_discards()
+            || !base.commands.iter().any(|cmd| {
+                matches!(
+                    cmd,
+                    ArcComputeCommand::SetBindGroup {
+                        bind_group: Some(bg),
+                        ..
+                    } if bg.texture_init_actions.iter().any(|act| {
+                        parent_state
+                            .texture_memory_actions
+                            .has_discard_for(&act.texture)
+                    })
+                )
+            }));
+
+    let raw_encoder = if coalesce_in_open_cb {
+        parent_state
+            .raw_encoder
+            .open_if_closed()
+            .map_pass_err(pass_scope)?
+    } else {
+        parent_state
+            .raw_encoder
+            .close_if_open()
+            .map_pass_err(pass_scope)?;
+        parent_state
+            .raw_encoder
+            .open_pass(base.label.as_deref())
+            .map_pass_err(pass_scope)?
+    };
 
     let mut debug_scope_depth = 0;
 
@@ -924,8 +946,35 @@ pub(super) fn encode_compute_pass(
         ..
     } = state;
 
-    // Stop the current command encoder.
-    parent_state.raw_encoder.close().map_pass_err(pass_scope)?;
+    if !coalesce_in_open_cb {
+        // Stop the current command encoder.
+        parent_state.raw_encoder.close().map_pass_err(pass_scope)?;
+    }
+
+    parent_state
+        .tracker
+        .buffers
+        .set_from_tracker(&intermediate_trackers.buffers);
+    parent_state
+        .tracker
+        .textures
+        .set_from_tracker(&intermediate_trackers.textures);
+
+    let has_barriers = !is_metal
+        && (parent_state.tracker.buffers.has_pending_transitions()
+            || parent_state.tracker.textures.has_pending_transitions());
+    let needs_pre_pass = !pending_discard_init_fixups.is_empty() || has_barriers;
+
+    if !needs_pre_pass {
+        parent_state.tracker.buffers.clear_transitions();
+        parent_state.tracker.textures.clear_transitions();
+        return Ok(());
+    }
+
+    debug_assert!(
+        !coalesce_in_open_cb,
+        "coalesced Metal compute pass unexpectedly required a pre-pass"
+    );
 
     // Create a new command encoder, which we will insert _before_ the body of the compute pass.
     //
@@ -944,12 +993,12 @@ pub(super) fn encode_compute_pass(
         device,
         parent_state.snatch_guard,
     );
-    CommandEncoder::insert_barriers_from_tracker(
-        transit,
-        parent_state.tracker,
-        &intermediate_trackers,
-        parent_state.snatch_guard,
-    );
+    if is_metal {
+        parent_state.tracker.buffers.clear_transitions();
+        parent_state.tracker.textures.clear_transitions();
+    } else {
+        CommandEncoder::drain_barriers(transit, parent_state.tracker, parent_state.snatch_guard);
+    }
     // Close the command encoder, and swap it with the previous.
     parent_state
         .raw_encoder
