@@ -2774,23 +2774,28 @@ pub(super) fn encode_render_pass(
     let encoder = &mut parent_state.raw_encoder;
     let tracker = &mut parent_state.tracker;
 
-    tracker.buffers.set_from_usage_scope(&scope.buffers);
-    tracker.textures.set_from_usage_scope(&scope.textures);
-
     let has_indirect_validation =
         device.indirect_validation.is_some() && !indirect_draw_validation_batcher.is_empty();
-    let has_barriers = !is_metal
-        && (tracker.buffers.has_pending_transitions()
-            || tracker.textures.has_pending_transitions());
-    let needs_pre_pass = !pending_discard_init_fixups.is_empty()
-        || !pending_query_resets.is_empty()
-        || has_indirect_validation
-        || has_barriers;
+    let has_discard_fixups = !pending_discard_init_fixups.is_empty();
 
-    if !needs_pre_pass {
-        tracker.buffers.clear_transitions();
-        tracker.textures.clear_transitions();
-        return Ok(());
+    // Only merge `scope` into `tracker` before opening a Pre Pass when `pending_discard_init_fixups`
+    // is empty. When discard fixups exist, `fixup_discarded_surfaces` MUST run first so subsequent
+    // scope barriers transition from the post-clear layout rather than a stale pre-clear state.
+    if !has_discard_fixups {
+        tracker.buffers.set_from_usage_scope(&scope.buffers);
+        tracker.textures.set_from_usage_scope(&scope.textures);
+
+        let has_barriers = !is_metal
+            && (tracker.buffers.has_pending_transitions()
+                || tracker.textures.has_pending_transitions());
+        let needs_pre_pass =
+            !pending_query_resets.is_empty() || has_indirect_validation || has_barriers;
+
+        if !needs_pre_pass {
+            tracker.buffers.clear_transitions();
+            tracker.textures.clear_transitions();
+            return Ok(());
+        }
     }
 
     debug_assert!(
@@ -2806,19 +2811,35 @@ pub(super) fn encode_render_pass(
             ))
             .map_pass_err(pass_scope)?;
 
-        fixup_discarded_surfaces(
-            pending_discard_init_fixups.into_iter(),
-            transit,
-            &mut tracker.textures,
-            device,
-            parent_state.snatch_guard,
-        );
+        if has_discard_fixups {
+            fixup_discarded_surfaces(
+                pending_discard_init_fixups.into_iter(),
+                transit,
+                &mut tracker.textures,
+                device,
+                parent_state.snatch_guard,
+            );
+        }
 
         pending_query_resets
             .reset_queries(transit, parent_state.snatch_guard)
             .map_pass_err(pass_scope)?;
 
-        if is_metal {
+        if has_discard_fixups {
+            if is_metal {
+                tracker.buffers.set_from_usage_scope(&scope.buffers);
+                tracker.textures.set_from_usage_scope(&scope.textures);
+                tracker.buffers.clear_transitions();
+                tracker.textures.clear_transitions();
+            } else {
+                CommandEncoder::insert_barriers_from_scope(
+                    transit,
+                    tracker,
+                    &scope,
+                    parent_state.snatch_guard,
+                );
+            }
+        } else if is_metal {
             tracker.buffers.clear_transitions();
             tracker.textures.clear_transitions();
         } else {

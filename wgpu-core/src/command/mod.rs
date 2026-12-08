@@ -1016,7 +1016,6 @@ impl CommandEncoder {
         })
     }
 
-    #[allow(dead_code)]
     pub(crate) fn insert_barriers_from_tracker(
         raw: &mut dyn hal::DynCommandEncoder,
         base: &mut Tracker,

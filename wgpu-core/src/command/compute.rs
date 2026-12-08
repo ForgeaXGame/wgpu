@@ -951,23 +951,44 @@ pub(super) fn encode_compute_pass(
         parent_state.raw_encoder.close().map_pass_err(pass_scope)?;
     }
 
-    parent_state
-        .tracker
-        .buffers
-        .set_from_tracker(&intermediate_trackers.buffers);
-    parent_state
-        .tracker
-        .textures
-        .set_from_tracker(&intermediate_trackers.textures);
+    // Fast path: when there are no discard init fixups, merge intermediate trackers first so we
+    // can skip opening an empty Pre Pass command buffer whenever no HAL barriers are emitted.
+    if pending_discard_init_fixups.is_empty() {
+        parent_state
+            .tracker
+            .buffers
+            .set_from_tracker(&intermediate_trackers.buffers);
+        parent_state
+            .tracker
+            .textures
+            .set_from_tracker(&intermediate_trackers.textures);
 
-    let has_barriers = !is_metal
-        && (parent_state.tracker.buffers.has_pending_transitions()
-            || parent_state.tracker.textures.has_pending_transitions());
-    let needs_pre_pass = !pending_discard_init_fixups.is_empty() || has_barriers;
+        let has_barriers = !is_metal
+            && (parent_state.tracker.buffers.has_pending_transitions()
+                || parent_state.tracker.textures.has_pending_transitions());
+        if !has_barriers {
+            parent_state.tracker.buffers.clear_transitions();
+            parent_state.tracker.textures.clear_transitions();
+            return Ok(());
+        }
 
-    if !needs_pre_pass {
-        parent_state.tracker.buffers.clear_transitions();
-        parent_state.tracker.textures.clear_transitions();
+        debug_assert!(
+            !coalesce_in_open_cb,
+            "coalesced Metal compute pass unexpectedly required a pre-pass"
+        );
+
+        let transit = parent_state
+            .raw_encoder
+            .open_pass(hal_label(
+                Some("(wgpu internal) Pre Pass"),
+                device.instance_flags,
+            ))
+            .map_pass_err(pass_scope)?;
+        CommandEncoder::drain_barriers(transit, parent_state.tracker, parent_state.snatch_guard);
+        parent_state
+            .raw_encoder
+            .close_and_swap()
+            .map_pass_err(pass_scope)?;
         return Ok(());
     }
 
@@ -978,7 +999,8 @@ pub(super) fn encode_compute_pass(
 
     // Create a new command encoder, which we will insert _before_ the body of the compute pass.
     //
-    // Use that buffer to insert barriers and clear discarded images.
+    // Use that buffer to clear discarded images FIRST so subsequent barrier transitions from
+    // `intermediate_trackers` observe the exact texture states left by `fixup_discarded_surfaces`.
     let transit = parent_state
         .raw_encoder
         .open_pass(hal_label(
@@ -994,10 +1016,23 @@ pub(super) fn encode_compute_pass(
         parent_state.snatch_guard,
     );
     if is_metal {
+        parent_state
+            .tracker
+            .buffers
+            .set_from_tracker(&intermediate_trackers.buffers);
+        parent_state
+            .tracker
+            .textures
+            .set_from_tracker(&intermediate_trackers.textures);
         parent_state.tracker.buffers.clear_transitions();
         parent_state.tracker.textures.clear_transitions();
     } else {
-        CommandEncoder::drain_barriers(transit, parent_state.tracker, parent_state.snatch_guard);
+        CommandEncoder::insert_barriers_from_tracker(
+            transit,
+            parent_state.tracker,
+            &intermediate_trackers,
+            parent_state.snatch_guard,
+        );
     }
     // Close the command encoder, and swap it with the previous.
     parent_state
