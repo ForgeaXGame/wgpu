@@ -309,9 +309,8 @@ pub(crate) fn build_acceleration_structures(
 
     let raw_scratch_size = max(scratch_buffer_blas_size, scratch_buffer_tlas_size);
     let scratch_size = wgt::BufferSize::new(
-        raw_scratch_size.max(
-            u64::from(state.device.alignments.ray_tracing_scratch_buffer_alignment).max(256),
-        ),
+        raw_scratch_size
+            .max(u64::from(state.device.alignments.ray_tracing_scratch_buffer_alignment).max(256)),
     )
     .unwrap();
 
