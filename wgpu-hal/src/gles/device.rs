@@ -123,6 +123,65 @@ impl CompilationContext<'_> {
 }
 
 impl super::Device {
+    #[cfg(not(webgl))]
+    fn create_storage_view(
+        &self,
+        texture: &super::Texture,
+        desc: &crate::TextureViewDescriptor,
+    ) -> Result<Option<glow::Texture>, crate::DeviceError> {
+        let Some(texture_view) = self.shared.context.texture_view else {
+            return Ok(None);
+        };
+        let storage = wgt::TextureUses::STORAGE_READ_ONLY
+            | wgt::TextureUses::STORAGE_WRITE_ONLY
+            | wgt::TextureUses::STORAGE_READ_WRITE
+            | wgt::TextureUses::STORAGE_ATOMIC;
+        if texture.mip_level_count <= 1 || !desc.usage.intersects(storage) {
+            return Ok(None);
+        }
+
+        // Sampled bindings set BASE_LEVEL/MAX_LEVEL on the texture name. An image
+        // bound outside that range must use its own name for the same storage.
+        let (source, target) = texture.inner.as_native();
+        let gl = self.shared.context.lock();
+        unsafe {
+            // Imported textures may have mutable storage, which cannot be viewed.
+            let binding = match target {
+                glow::TEXTURE_2D => glow::TEXTURE_BINDING_2D,
+                glow::TEXTURE_2D_ARRAY => glow::TEXTURE_BINDING_2D_ARRAY,
+                glow::TEXTURE_3D => glow::TEXTURE_BINDING_3D,
+                glow::TEXTURE_CUBE_MAP => glow::TEXTURE_BINDING_CUBE_MAP,
+                glow::TEXTURE_CUBE_MAP_ARRAY => glow::TEXTURE_BINDING_CUBE_MAP_ARRAY,
+                _ => return Ok(None),
+            };
+            let previous = gl.get_parameter_texture(binding);
+            gl.bind_texture(target, Some(source));
+            let immutable = gl.get_tex_parameter_i32(target, glow::TEXTURE_IMMUTABLE_FORMAT);
+            gl.bind_texture(target, previous);
+            if immutable == 0 {
+                return Ok(None);
+            }
+            let view = gl
+                .create_texture()
+                .map_err(|_| crate::DeviceError::OutOfMemory)?;
+            texture_view(
+                view.0.get(),
+                target,
+                source.0.get(),
+                texture.format_desc.internal,
+                desc.range.base_mip_level,
+                1,
+                0,
+                texture.array_layer_count,
+            );
+            if !gl.is_texture(view) {
+                gl.delete_texture(view);
+                return Err(crate::DeviceError::Unexpected);
+            }
+            Ok(Some(view))
+        }
+    }
+
     /// # Safety
     ///
     /// - `name` must be created respecting `desc`
@@ -1136,8 +1195,12 @@ impl crate::Device for super::Device {
         texture: &super::Texture,
         desc: &crate::TextureViewDescriptor,
     ) -> Result<super::TextureView, crate::DeviceError> {
+        #[cfg(not(webgl))]
+        let storage_view = self.create_storage_view(texture, desc)?;
         self.counters.texture_views.add(1);
         Ok(super::TextureView {
+            #[cfg(not(webgl))]
+            storage_view,
             //TODO: use `conv::map_view_dimension(desc.dimension)`?
             inner: texture.inner.clone(),
             aspects: crate::FormatAspects::new(texture.format, desc.range.aspect),
@@ -1148,6 +1211,10 @@ impl crate::Device for super::Device {
     }
 
     unsafe fn destroy_texture_view(&self, _view: super::TextureView) {
+        #[cfg(not(webgl))]
+        if let Some(raw) = _view.storage_view {
+            unsafe { self.shared.context.lock().delete_texture(raw) };
+        }
         self.counters.texture_views.sub(1);
     }
 
@@ -1447,10 +1514,15 @@ impl crate::Device for super::Device {
                 } => {
                     let view = desc.textures[entry.resource_index as usize].view;
                     let format_desc = self.shared.describe_texture_format(format);
-                    let (raw, _target) = view.inner.as_native();
+                    let (raw, _) = view.inner.as_native();
+                    let mip_level = view.mip_levels.start;
+                    #[cfg(not(webgl))]
+                    let (raw, mip_level) = view
+                        .storage_view
+                        .map_or((raw, mip_level), |image| (image, 0));
                     super::RawBinding::Image(super::ImageBinding {
                         raw,
-                        mip_level: view.mip_levels.start,
+                        mip_level,
                         array_layer: match view_dimension {
                             wgt::TextureViewDimension::D2Array
                             | wgt::TextureViewDimension::CubeArray => None,

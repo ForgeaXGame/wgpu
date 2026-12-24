@@ -285,6 +285,28 @@ pub struct TextureFormatDesc {
     pub data_type: u32,
 }
 
+// glow does not expose glTextureView. Keep the entry point with its owning context.
+#[cfg(not(webgl))]
+type TextureViewFn = unsafe extern "system" fn(u32, u32, u32, u32, u32, u32, u32, u32);
+
+#[cfg(not(webgl))]
+unsafe fn load_context(
+    mut load: impl FnMut(&str) -> *const core::ffi::c_void,
+) -> (glow::Context, Option<TextureViewFn>) {
+    let gl = unsafe { glow::Context::from_loader_function(&mut load) };
+    let version = gl.version();
+    let texture_view = if !version.is_embedded && (version.major, version.minor) >= (4, 3) {
+        let address = load("glTextureView");
+        // SAFETY: the current desktop GL context provides the core 4.3 signature.
+        (!address.is_null()).then(|| unsafe {
+            core::mem::transmute::<*const core::ffi::c_void, TextureViewFn>(address)
+        })
+    } else {
+        None
+    };
+    (gl, texture_view)
+}
+
 struct AdapterShared {
     context: AdapterContext,
     private_caps: PrivateCapabilities,
@@ -583,6 +605,8 @@ impl Texture {
 #[derive(Clone, Debug)]
 pub struct TextureView {
     inner: TextureInner,
+    #[cfg(not(webgl))]
+    storage_view: Option<glow::Texture>,
     aspects: crate::FormatAspects,
     mip_levels: Range<u32>,
     array_layers: Range<u32>,

@@ -66,6 +66,7 @@ Bottom level categories:
 
 - Preserve buffer-copy bytes across index and non-index buffer roles, including index readback.
 - Copy cubemap faces and mip levels to buffers instead of silently returning zero readback data.
+- Keep storage writes visible when a compute pass samples a different mip of the same texture on desktop OpenGL 4.3 and newer.
 
 #### General
 
