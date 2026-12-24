@@ -60,8 +60,13 @@ Bottom level categories:
 
 ### Bug Fixes
 
+#### Metal
+
+- Resolve the outer index of a buffer binding array against the pipeline layout instead of the buffer's last field. Report buffer binding array support in the MSL backend.
+
 #### GLES / OpenGL
 
+- Allow the WebGL queue to stage copies between separate index and non-index buffers while retaining buffer creation restrictions.
 - Support depth texel loads in GLSL shaders without depth sampling, with nearest defaults for sampler-free depth fetches; retain explicit rejection of mixed depth loads and sampling.
 
 - Preserve buffer-copy bytes across index and non-index buffer roles, including index readback.
