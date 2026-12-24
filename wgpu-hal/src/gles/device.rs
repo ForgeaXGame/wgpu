@@ -372,7 +372,12 @@ impl super::Device {
                 }
             };
 
-            let (module, info) = naga::back::pipeline_constants::process_overrides(
+            #[cfg(target_os = "android")]
+            use naga::back::pipeline_constants::process_gles_overrides as process_overrides;
+            #[cfg(not(target_os = "android"))]
+            use naga::back::pipeline_constants::process_overrides;
+
+            let (module, info) = process_overrides(
                 &naga.module,
                 &naga.info,
                 Some((naga_stage, stage.entry_point)),
@@ -1364,6 +1369,8 @@ impl crate::Device for super::Device {
         let mut num_storage_buffers = 0u8;
 
         let mut writer_flags = glsl::WriterFlags::ADJUST_COORDINATE_SPACE;
+        #[cfg(target_os = "android")]
+        writer_flags.insert(glsl::WriterFlags::DIRECT_UNIFORM_ARRAY_LOADS);
         #[cfg(webgl)]
         writer_flags.set(
             glsl::WriterFlags::ZERO_TO_ONE_DEPTH,

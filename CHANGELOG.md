@@ -42,6 +42,7 @@ Bottom level categories:
 
 ## Unreleased
 
+- Android GLES reads uniform array elements directly to avoid incorrect values on affected drivers. Shader helpers can access uniform fields directly when all reachable callers pass the same binding.
 - Keep HLSL shader-model 6 position registers aligned across vertex and fragment stages that read primitive indices, while preserving FXC signature ordering.
 - GLSL keeps non-comparison depth sampling/loading on plain samplers while preserving independent shadow-comparison globals.
 - GLES render bundles retain the current pass stencil reference across pipeline binds and reset it at the next pass.
