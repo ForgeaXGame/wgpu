@@ -61,12 +61,19 @@ Bottom level categories:
 
 ### Bug Fixes
 
+#### Metal
+
+- Resolve the outer index of a buffer binding array against the pipeline layout instead of the buffer's last field. Report buffer binding array support in the MSL backend.
+
 #### GLES / OpenGL
 
+- Store GL slots by layout entry so sparse binding numbers no longer cause large pipeline and program cache allocations.
+- Allow the WebGL queue to stage copies between separate index and non-index buffers while retaining buffer creation restrictions.
 - Support depth texel loads in GLSL shaders without depth sampling, with nearest defaults for sampler-free depth fetches; retain explicit rejection of mixed depth loads and sampling.
 
 - Preserve buffer-copy bytes across index and non-index buffer roles, including index readback.
 - Copy cubemap faces and mip levels to buffers instead of silently returning zero readback data.
+- Keep storage writes visible when a compute pass samples a different mip of the same texture on desktop OpenGL 4.3 and newer.
 
 #### General
 
