@@ -3000,7 +3000,9 @@ fn try_build_render_pass_pre_scope<'a>(
     for at in color_attachments.iter().flatten() {
         let view = &at.view;
         view.same_device(device).ok()?;
-        view.parent.check_usage(TextureUsages::RENDER_ATTACHMENT).ok()?;
+        view.parent
+            .check_usage(TextureUsages::RENDER_ATTACHMENT)
+            .ok()?;
         view.parent.try_raw(snatch_guard).ok()?;
         unsafe {
             scope.textures.merge_single(
@@ -3031,7 +3033,9 @@ fn try_build_render_pass_pre_scope<'a>(
     if let Some(at) = depth_stencil_attachment {
         let view = &at.view;
         view.same_device(device).ok()?;
-        view.parent.check_usage(TextureUsages::RENDER_ATTACHMENT).ok()?;
+        view.parent
+            .check_usage(TextureUsages::RENDER_ATTACHMENT)
+            .ok()?;
         view.parent.try_raw(snatch_guard).ok()?;
         let usage = if at.depth.is_readonly()
             && at.stencil.is_readonly()
