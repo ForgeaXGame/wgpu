@@ -463,11 +463,12 @@ impl super::Device {
         multiview_mask: Option<NonZeroU32>,
     ) -> Result<Arc<super::PipelineInner>, crate::PipelineError> {
         let mut program_stages = ArrayVec::new();
-        let group_to_binding_to_slot = layout
-            .group_infos
+        let bindings = layout
+            .naga_options
+            .binding_map
             .iter()
-            .map(|group| group.as_ref().map(|group| group.binding_to_slot.clone()))
-            .collect::<Vec<_>>();
+            .map(|(&binding, &slot)| (binding, slot))
+            .collect();
         for &(naga_stage, stage) in &shaders {
             program_stages.push(super::ProgramStage {
                 naga_stage: naga_stage.to_owned(),
@@ -487,7 +488,7 @@ impl super::Device {
         let program = guard
             .entry(super::ProgramCacheKey {
                 stages: program_stages,
-                group_to_binding_to_slot: group_to_binding_to_slot.into_boxed_slice(),
+                bindings,
             })
             .or_insert_with(|| unsafe {
                 Self::create_program(
@@ -1391,18 +1392,7 @@ impl crate::Device for super::Device {
                 continue;
             };
 
-            // create a vector with the size enough to hold all the bindings, filled with `!0`
-            let mut binding_to_slot = vec![
-                !0;
-                bg_layout
-                    .entries
-                    .iter()
-                    .map(|b| b.binding)
-                    .max()
-                    .map_or(0, |idx| idx as usize + 1)
-            ]
-            .into_boxed_slice();
-
+            let mut slots = Vec::with_capacity(bg_layout.entries.len());
             for entry in bg_layout.entries.iter() {
                 let counter = match entry.ty {
                     wgt::BindingType::Sampler { .. } => &mut num_samplers,
@@ -1420,7 +1410,7 @@ impl crate::Device for super::Device {
                     wgt::BindingType::ExternalTexture => unimplemented!(),
                 };
 
-                binding_to_slot[entry.binding as usize] = *counter;
+                slots.push(*counter);
                 let br = naga::ResourceBinding {
                     group: group_index as u32,
                     binding: entry.binding,
@@ -1431,7 +1421,7 @@ impl crate::Device for super::Device {
 
             group_infos.push(Some(super::BindGroupLayoutInfo {
                 entries: Arc::clone(&bg_layout.entries),
-                binding_to_slot,
+                slots: slots.into_boxed_slice(),
             }));
         }
 

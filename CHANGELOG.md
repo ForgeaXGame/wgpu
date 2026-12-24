@@ -66,6 +66,7 @@ Bottom level categories:
 
 #### GLES / OpenGL
 
+- Store GL slots by layout entry so sparse binding numbers no longer cause large pipeline and program cache allocations.
 - Allow the WebGL queue to stage copies between separate index and non-index buffers while retaining buffer creation restrictions.
 - Support depth texel loads in GLSL shaders without depth sampling, with nearest defaults for sampler-free depth fetches; retain explicit rejection of mixed depth loads and sampling.
 

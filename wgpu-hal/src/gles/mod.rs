@@ -632,12 +632,8 @@ impl crate::DynBindGroupLayout for BindGroupLayout {}
 #[derive(Debug)]
 struct BindGroupLayoutInfo {
     entries: Arc<[wgt::BindGroupLayoutEntry]>,
-    /// Mapping of resources, indexed by `binding`, into the whole layout space.
-    /// For texture resources, the value is the texture slot index.
-    /// For sampler resources, the value is the index of the sampler in the whole layout.
-    /// For buffers, the value is the uniform or storage slot index.
-    /// For unused bindings, the value is `!0`
-    binding_to_slot: Box<[u8]>,
+    /// GL slots parallel to `entries`. Binding numbers can be sparse up to u32::MAX.
+    slots: Box<[u8]>,
 }
 
 #[derive(Debug)]
@@ -653,8 +649,7 @@ impl PipelineLayout {
     /// If the pipeline layout does not contain a bind group layout used by
     /// the resource binding.
     fn get_slot(&self, br: &naga::ResourceBinding) -> u8 {
-        let group_info = self.group_infos[br.group as usize].as_ref().unwrap();
-        group_info.binding_to_slot[br.binding as usize]
+        self.naga_options.binding_map[br]
     }
 }
 
@@ -812,7 +807,8 @@ struct ProgramStage {
 #[derive(Debug, PartialEq, Eq, Hash)]
 struct ProgramCacheKey {
     stages: ArrayVec<ProgramStage, 3>,
-    group_to_binding_to_slot: Box<[Option<Box<[u8]>>]>,
+    // Include the binding numbers as well as the slots for sparse layouts.
+    bindings: Box<[(naga::ResourceBinding, u8)]>,
 }
 
 type ProgramCache = FastHashMap<ProgramCacheKey, Result<Arc<PipelineInner>, crate::PipelineError>>;
