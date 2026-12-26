@@ -116,3 +116,64 @@ fn integer_and_const_arrays_keep_constructors() {
     );
     assert!(elementwise.contains("int[3]("), "{elementwise}");
 }
+
+#[test]
+fn struct_arrays_recurse_into_member_types() {
+    let src = "
+        struct FloatTap {
+            uv: vec2f,
+            weight: f32,
+        }
+        struct NestedTap {
+            taps: array<f32, 2>,
+            tag: u32,
+        }
+        struct IntTap {
+            x: i32,
+            y: u32,
+        }
+        @group(0) @binding(0) var<uniform> uf: vec4f;
+        @group(0) @binding(1) var<uniform> ui: vec4i;
+        @fragment fn main(@builtin(position) p: vec4f) -> @location(0) vec4f {
+            let idx = u32(p.x) % 2u;
+            let float_arr = array<FloatTap, 2>(
+                FloatTap(uf.xy, uf.z),
+                FloatTap(uf.zw, uf.w),
+            );
+            let nested_arr = array<NestedTap, 2>(
+                NestedTap(array<f32, 2>(uf.x, uf.y), 1u),
+                NestedTap(array<f32, 2>(uf.z, uf.w), 2u),
+            );
+            let int_arr = array<IntTap, 2>(
+                IntTap(ui.x, 1u),
+                IntTap(ui.y, 2u),
+            );
+            return vec4f(
+                float_arr[idx].uv,
+                nested_arr[idx].taps[idx] + float_arr[idx].weight,
+                f32(int_arr[idx].x),
+            );
+        }";
+    let baseline = translate(src, false);
+    assert!(baseline.contains("FloatTap[2]("), "{baseline}");
+    assert!(baseline.contains("NestedTap[2]("), "{baseline}");
+    assert!(baseline.contains("IntTap[2]("), "{baseline}");
+
+    let elementwise = translate(src, true);
+    assert!(!elementwise.contains("FloatTap[2]("), "{elementwise}");
+    assert!(!elementwise.contains("NestedTap[2]("), "{elementwise}");
+    assert!(!elementwise.contains("float[2]("), "{elementwise}");
+    assert!(
+        elementwise.contains("FloatTap float_arr[2];"),
+        "{elementwise}"
+    );
+    assert!(elementwise.contains("float_arr[0] ="), "{elementwise}");
+    assert!(elementwise.contains("float_arr[1] ="), "{elementwise}");
+    assert!(
+        elementwise.contains("NestedTap nested_arr[2];"),
+        "{elementwise}"
+    );
+    assert!(elementwise.contains("nested_arr[0] ="), "{elementwise}");
+    assert!(elementwise.contains("nested_arr[1] ="), "{elementwise}");
+    assert!(elementwise.contains("IntTap[2]("), "{elementwise}");
+}

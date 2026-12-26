@@ -181,7 +181,7 @@ bitflags::bitflags! {
         ///
         /// ANGLE translates GLSL ES 3.00 by moving `precision highp float;` onto
         /// individual declarations, which causes ARM Mali GLSL ES drivers to reject
-        /// non-constant float/vector/matrix array constructors with
+        /// non-constant float/vector/matrix/float-struct array constructors with
         /// `S0032: no default precision defined for variable '<T>[<N>]'`.
         const ELEMENTWISE_FLOAT_ARRAY_COMPOSE = 0x100;
     }
