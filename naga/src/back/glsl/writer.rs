@@ -4542,6 +4542,9 @@ impl<'a, W: Write> Writer<'a, W> {
             | TypeInner::Vector { scalar, .. }
             | TypeInner::Matrix { scalar, .. } => scalar.kind == crate::ScalarKind::Float,
             TypeInner::Array { base, .. } => self.is_float_array_element(base),
+            TypeInner::Struct { ref members, .. } => members
+                .iter()
+                .any(|member| self.is_float_array_element(member.ty)),
             _ => false,
         }
     }
