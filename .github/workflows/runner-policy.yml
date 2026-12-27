@@ -1,0 +1,26 @@
+name: Runner policy
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/**"
+      - ".github/runner-policy.json"
+  pull_request:
+    paths:
+      - ".github/workflows/**"
+      - ".github/runner-policy.json"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  policy:
+    uses: ForgeaXGame/forgeax-ci/.github/workflows/runner-policy.yml@main
+    with:
+      policy-file: .github/runner-policy.json

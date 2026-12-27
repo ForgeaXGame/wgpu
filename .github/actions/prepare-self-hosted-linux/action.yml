@@ -1,0 +1,20 @@
+name: "Prepare Self-Hosted Linux Runner"
+description: "Scrub stale git auth headers and ensure rustup/cargo are available on persistent self-hosted Linux runners."
+runs:
+  using: "composite"
+  steps:
+    - name: Scrub stale git auth header and verify Rust toolchain (self-hosted)
+      if: runner.environment == 'self-hosted'
+      shell: bash
+      run: |
+        set -euo pipefail
+        git config --global --unset-all 'http.https://github.com/.extraheader' 2>/dev/null || true
+        git config --global --unset-all credential.helper 2>/dev/null || true
+        if [ -d "$HOME/.cargo/bin" ]; then
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.cargo/bin:$PATH"
+        fi
+        if ! command -v rustup >/dev/null 2>&1; then
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+        fi

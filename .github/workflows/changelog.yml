@@ -12,18 +12,11 @@ on:
       - reopened
       - labeled
       - unlabeled
+  workflow_dispatch:
 
 env:
-  #
-  # Dependency versioning
-  #
-
   # This is the MSRV used by all repository infrastructure.
   REPO_MSRV: "1.93"
-
-  #
-  # Environment variables
-  #
 
   CARGO_INCREMENTAL: false
   CARGO_TERM_COLOR: always
@@ -31,12 +24,16 @@ env:
   RUST_BACKTRACE: "1"
   CACHE_SUFFIX: c # cache busting
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   changelog:
-    timeout-minutes: 2
+    timeout-minutes: 5
 
     name: Check changelog for errors
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, standard]
 
     steps:
       - name: Checkout repo
@@ -44,7 +41,10 @@ jobs:
         with:
           fetch-depth: 0
 
+      - uses: ./.github/actions/prepare-self-hosted-linux
+
       # NOTE: Keep label name(s) in sync. with `xtask`'s implementation.
       - name: Run `cargo xtask changelog …`
+        if: github.event_name == 'pull_request'
         run: |
-          cargo xtask changelog "origin/${{ github.event.pull_request.base.ref }}" ${{ contains(github.event.pull_request.labels.*.name, 'changelog: released entry changed') && '--allow-released-changes' || ''  }}
+          cargo xtask changelog "origin/${{ github.event.pull_request.base.ref }}" ${{ contains(github.event.pull_request.labels.*.name, 'changelog: released entry changed') && '--allow-released-changes' || '' }}

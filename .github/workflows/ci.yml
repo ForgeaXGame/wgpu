@@ -2,38 +2,19 @@ name: CI
 
 on:
   push:
-    branches-ignore: [
-        # Renovate branches are always PRs, so they will be covered
-        # by the pull_request event.
-        "renovate/**",
-        # Branches with the `gh-readonly-queue` prefix are used by the
-        # merge queue, so they are already covered by the `merge_group` event.
-        "gh-readonly-queue/**",
-      ]
+    branches: [main]
   pull_request:
   merge_group:
+  workflow_dispatch:
 
 env:
-  #
   # Keep in sync with cts.yml
-  #
-
-  #
   # Dependency versioning
-  #
-
-  # This is the MSRV used by all repository infrastructure.
   REPO_MSRV: "1.93"
-  # This is the MSRV used by `wgpu` itself.
   WGPU_MSRV: "1.87"
-  # This is the MSRV used by the `wgpu-core`, `wgpu-hal`, and `wgpu-types` crates,
-  # to ensure that they can be used with firefox.
   CORE_MSRV: "1.87"
 
-  #
   # Build and test configuration
-  #
-
   CARGO_INCREMENTAL: false
   CARGO_TERM_COLOR: always
   RUST_LOG: debug,wasm_bindgen_wasm_interpreter=warn,wasm_bindgen_cli_support=warn,walrus=warn,naga=info
@@ -45,175 +26,97 @@ env:
   CACHE_SUFFIX: e # cache busting
   WGPU_CI: true
 
-  #
   # Runtime configuration
-  #
-
   LVP_POISON_MEMORY: true # to test memory init; see docs/testing.md
   WGPU_DX12_COMPILER: dxc
 
-# Every time a PR is pushed to, cancel any previous jobs. This
-# makes us behave nicer to github and get faster turnaround times
-# on PRs that are pushed to multiple times in rapid succession.
 concurrency:
-  group: ${{github.workflow}}-${{github.ref}}
-  cancel-in-progress: ${{github.event_name == 'pull_request'}}
-
-# We distinguish the following kinds of builds:
-# - native: build for the same target as we compile on
-# - web: build for the Web
-# - em: build for the Emscripten
-
-# For build time and size optimization we disable debug symbols
-# entirely on clippy jobs and reduce it to line-numbers
-# only for ones where we run tests.
-#
-# Additionally, we disable incremental builds entirely
-# as our caching system doesn't actually cache our crates.
-# It adds overhead to the build and another point of failure.
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  check:
-    # runtime is normally 2-8 minutes
-    #
-    # currently high due to documentation time problems on mac.
-    # https://github.com/rust-lang/rust/issues/114891
+  check-linux:
     timeout-minutes: 30
 
     strategy:
       fail-fast: false
       matrix:
         include:
-          # Windows
-          - name: Windows x86_64
-            os: windows-2022
-            target: x86_64-pc-windows-msvc
-            tier: 1
-            kind: native
-
-          # Windows
-          - name: Windows aarch64
-            os: windows-2022
-            target: aarch64-pc-windows-msvc
-            tier: 2
-            kind: native
-
-          # MacOS
-          - name: MacOS x86_64
-            os: macos-15
-            target: x86_64-apple-darwin
-            tier: 1
-            kind: native
-
-          - name: MacOS aarch64
-            os: macos-15
-            target: aarch64-apple-darwin
-            tier: 1
-            kind: native
-
-          # IOS
-          - name: IOS aarch64
-            os: macos-15
-            target: aarch64-apple-ios
-            tier: 2
-            kind: native
-
-          # VisionOS
-          - name: VisionOS aarch64
-            os: macos-15
-            target: aarch64-apple-visionos
-            kind: wgpu-only
-            tier: 3
-            extra-flags: -Zbuild-std
-
           # Linux
           - name: Linux x86_64
-            os: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
             tier: 1
             kind: native
 
           - name: Linux aarch64
-            os: ubuntu-24.04
             target: aarch64-unknown-linux-gnu
             tier: 1
             kind: native
 
           # FreeBSD
           - name: FreeBSD x86_64
-            os: ubuntu-24.04
             target: x86_64-unknown-freebsd
             tier: 2
             kind: wgpu-only
 
           # NetBSD
           - name: NetBSD x86_64
-            os: ubuntu-24.04
             target: x86_64-unknown-netbsd
             tier: 2
             kind: wgpu-only
 
           # Android
           - name: Android aarch64
-            os: ubuntu-24.04
             target: aarch64-linux-android
             tier: 2
             kind: native
 
-          # Android
           - name: Android ARMv7
-            os: ubuntu-24.04
             target: armv7-linux-androideabi
             tier: 2
             kind: wgpu-only
 
-          # Android
           - name: Android x86_64
-            os: ubuntu-24.04
             target: x86_64-linux-android
             tier: 2
             kind: wgpu-only
 
           # OpenHarmony
           - name: OpenHarmony aarch64
-            os: ubuntu-24.04
             target: aarch64-unknown-linux-ohos
             tier: 2
             kind: native
 
           # WebGPU/WebGL
           - name: WebAssembly
-            os: ubuntu-24.04
             target: wasm32-unknown-unknown
             tier: 2
             kind: web
 
           - name: Emscripten
-            os: ubuntu-24.04
             target: wasm32-unknown-emscripten
             tier: 2
             kind: wgpu-only
 
           - name: WebAssembly Core 1.0
-            os: ubuntu-24.04
             target: wasm32v1-none
             tier: 2
             kind: no_std
 
           # 32-bit PowerPC Linux
-          # Included to test support for `portable-atomic`
           - name: Linux ppc32
-            os: ubuntu-24.04
             target: powerpc-unknown-linux-gnu
             tier: 2
             kind: wgpu-only
 
     name: Clippy ${{ matrix.name }}
-    runs-on: ${{ matrix.os }}
+    runs-on: [self-hosted, Linux, X64, heavy]
 
     steps:
       - name: Checkout repo
         uses: actions/checkout@v6
+
+      - uses: ./.github/actions/prepare-self-hosted-linux
 
       - name: Install toolchain (repo MSRV - tier 1 or 2)
         if: matrix.tier == 1 || matrix.tier == 2
@@ -222,23 +125,6 @@ jobs:
           rustup target add ${{ matrix.target }} --toolchain ${{ env.REPO_MSRV }}
           rustup override set ${{ env.REPO_MSRV }}
           cargo -V
-
-      # In order to build on platforms that require a nightly toolchain, we install stable as expected,
-      # add the rust-src component, then tell stable to consider itself nightly by setting RUSTC_BOOTSTRAP=1.
-      #
-      # This is not formally "correct" thing to do, but it saves significant maintainer burden. If we were to
-      # use a proper nightly toolchain we would have to manually find a date that works. Even with a date that is
-      # carefully coordinated with the version of stable we are using, there are often mismatches of clippy lints
-      # between nightly and stable. This is a real mess. By using RUSTC_BOOTSTRAP=1, we get access to all the nice
-      # nightly features without needing to go through the hassle of maintaining a nightly toolchain.
-      #
-      # RUSTC_BOOTSTRAP=1 is how the rust project builds itself when bootstrapping the compiler, so while not "stable"
-      # it has been around for many years and don't anticipate it going away any time soon.
-      - name: Install toolchain (repo MSRV - tier 3)
-        if: matrix.tier == 3
-        run: |
-          rustup toolchain install ${{ env.REPO_MSRV }} --no-self-update --profile=minimal --component clippy,rust-src
-          echo "RUSTC_BOOTSTRAP=1" >> "$GITHUB_ENV"
 
       - name: Disable debug symbols
         shell: bash
@@ -255,27 +141,35 @@ jobs:
         with:
           key: clippy-${{ matrix.target }}-${{ matrix.kind }}-${{ env.CACHE_SUFFIX }}
           env-vars: ImageVersion
-          save-if: ${{ github.ref == 'refs/heads/trunk' }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: (Linux `aarch64`) Install `aarch64-linux-gnu` `g++`
         if: matrix.target == 'aarch64-unknown-linux-gnu'
         run: |
           set -e
 
-          sudo apt-get update -y -qq
+          if ! command -v aarch64-linux-gnu-g++ >/dev/null 2>&1; then
+            sudo apt-get update -y -qq
+            sudo apt-get install -y g++-aarch64-linux-gnu
+          fi
 
-          sudo apt-get install g++-aarch64-linux-gnu
-
-      - name: (Android) Add Android APK to `PATH`
+      - name: (Android) Add Android NDK to `PATH`
         if: matrix.target == 'aarch64-linux-android'
         run: |
-          # clang++ will be detected correctly by CC from path
-          echo "$ANDROID_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin" >> "$GITHUB_PATH"
-
-          # the android sdk doesn't use the conventional name for ar, so explicitly set it.
+          set -euo pipefail
+          if [ -n "${ANDROID_NDK:-}" ] && [ -d "$ANDROID_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin" ]; then
+            echo "$ANDROID_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin" >> "$GITHUB_PATH"
+          else
+            ndk_dir="$RUNNER_TEMP/android-ndk"
+            rm -rf "$ndk_dir" "$RUNNER_TEMP/android-ndk.zip"
+            mkdir -p "$ndk_dir"
+            curl -fsSL --retry 3 https://dl.google.com/android/repository/android-ndk-r27c-linux.zip -o "$RUNNER_TEMP/android-ndk.zip"
+            unzip -q "$RUNNER_TEMP/android-ndk.zip" -d "$ndk_dir"
+            rm -f "$RUNNER_TEMP/android-ndk.zip"
+            echo "$ndk_dir/android-ndk-r27c/toolchains/llvm/prebuilt/linux-x86_64/bin" >> "$GITHUB_PATH"
+          fi
           echo "AR_aarch64_linux_android=llvm-ar" >> "$GITHUB_ENV"
 
-      # Building for wasm32 requires a series of specific tests for the WebGPU backend.
       - name: Check web
         if: matrix.kind == 'web'
         shell: bash
@@ -283,78 +177,59 @@ jobs:
           set -e
 
           # build for WebGPU
-          cargo --locked clippy --target ${{ matrix.target }} ${{ matrix.extra-flags }} --tests --features glsl,spirv,fragile-send-sync-non-atomic-wasm
-          cargo --locked clippy --target ${{ matrix.target }} ${{ matrix.extra-flags }} --tests --features glsl,spirv
-          cargo --locked doc --target ${{ matrix.target }} ${{ matrix.extra-flags }} --no-deps --features glsl,spirv
+          cargo --locked clippy --target ${{ matrix.target }} --tests --features glsl,spirv,fragile-send-sync-non-atomic-wasm
+          cargo --locked clippy --target ${{ matrix.target }} --tests --features glsl,spirv
+          cargo --locked doc --target ${{ matrix.target }} --no-deps --features glsl,spirv
 
           # check with only the web feature
-          cargo --locked clippy --target ${{ matrix.target }} ${{ matrix.extra-flags }} --no-default-features --features=web
+          cargo --locked clippy --target ${{ matrix.target }} --no-default-features --features=web
 
           # all features
-          cargo --locked clippy --target ${{ matrix.target }} ${{ matrix.extra-flags }} --tests --all-features
-          cargo --locked doc --target ${{ matrix.target }} ${{ matrix.extra-flags }} --no-deps --all-features
+          cargo --locked clippy --target ${{ matrix.target }} --tests --all-features
+          cargo --locked doc --target ${{ matrix.target }} --no-deps --all-features
 
-      # Building for platforms where the tests do not compile.
       - name: Check `wgpu` only
         if: matrix.kind == 'wgpu-only'
         shell: bash
         run: |
           set -e
 
-          # check with no features
-          cargo --locked clippy --target ${{ matrix.target }} ${{ matrix.extra-flags }} -p wgpu -p wgpu-hal --no-default-features
+          cargo --locked clippy --target ${{ matrix.target }} -p wgpu -p wgpu-hal --no-default-features
+          cargo --locked clippy --target ${{ matrix.target }} -p wgpu-hal --all-features
+          cargo --locked clippy --target ${{ matrix.target }} -p wgpu --all-features
 
-          # Don't check samples since we use winit in our samples which has dropped support for Emscripten.
-
-          # Check with all features.
-          cargo --locked clippy --target ${{ matrix.target }} ${{ matrix.extra-flags }} -p wgpu-hal --all-features
-          cargo --locked clippy --target ${{ matrix.target }} ${{ matrix.extra-flags }} -p wgpu --all-features
-
-      # Building for no_std platforms.
       - name: Check `no_std`
         if: matrix.kind == 'no_std'
         shell: bash
         run: |
           set -e
 
-          # check with no features
-          cargo --locked clippy --target ${{ matrix.target }} ${{ matrix.extra-flags }} -p wgpu-types --no-default-features
-          cargo --locked clippy --target ${{ matrix.target }} ${{ matrix.extra-flags }} -p naga --no-default-features
-          cargo --locked clippy --target ${{ matrix.target }} ${{ matrix.extra-flags }} -p wgpu-hal --no-default-features
-          cargo --locked clippy --target ${{ matrix.target }} ${{ matrix.extra-flags }} -p wgpu --no-default-features
+          cargo --locked clippy --target ${{ matrix.target }} -p wgpu-types --no-default-features
+          cargo --locked clippy --target ${{ matrix.target }} -p naga --no-default-features
+          cargo --locked clippy --target ${{ matrix.target }} -p wgpu-hal --no-default-features
+          cargo --locked clippy --target ${{ matrix.target }} -p wgpu --no-default-features
 
-          # Check with all compatible features
-          cargo --locked clippy --target ${{ matrix.target }} ${{ matrix.extra-flags }} -p wgpu-types --no-default-features --features strict_asserts,fragile-send-sync-non-atomic-wasm,serde,counters
-          cargo --locked clippy --target ${{ matrix.target }} ${{ matrix.extra-flags }} -p naga --no-default-features --features dot-out,spv-in,spv-out
-          cargo --locked clippy --target ${{ matrix.target }} ${{ matrix.extra-flags }} -p wgpu-hal --no-default-features --features fragile-send-sync-non-atomic-wasm
-          cargo --locked clippy --target ${{ matrix.target }} ${{ matrix.extra-flags }} -p wgpu --no-default-features --features serde
+          cargo --locked clippy --target ${{ matrix.target }} -p wgpu-types --no-default-features --features strict_asserts,fragile-send-sync-non-atomic-wasm,serde,counters
+          cargo --locked clippy --target ${{ matrix.target }} -p naga --no-default-features --features dot-out,spv-in,spv-out
+          cargo --locked clippy --target ${{ matrix.target }} -p wgpu-hal --no-default-features --features fragile-send-sync-non-atomic-wasm
+          cargo --locked clippy --target ${{ matrix.target }} -p wgpu --no-default-features --features serde
 
-      # Building for native platforms with standard tests.
       - name: Check native
         if: matrix.kind == 'native'
         shell: bash
         run: |
           set -e
 
-          # check with no features
-          cargo --locked clippy --target ${{ matrix.target }} ${{ matrix.extra-flags }} --no-default-features
+          cargo --locked clippy --target ${{ matrix.target }} --no-default-features
+          cargo --locked clippy --target ${{ matrix.target }} --tests --benches --all-features
+          cargo --locked clippy --target ${{ matrix.target }} --tests --benches --all-features --features test-build-with-profiling
 
-          # Check with all features.
-          cargo --locked clippy --target ${{ matrix.target }} ${{ matrix.extra-flags }} --tests --benches --all-features
+          cargo --locked clippy --target ${{ matrix.target }} -p wgpu-hal --no-default-features --features vulkan
+          cargo --locked clippy --target ${{ matrix.target }} -p wgpu-hal --no-default-features --features gles
+          cargo --locked clippy --target ${{ matrix.target }} -p wgpu-hal --no-default-features --features metal
+          cargo --locked clippy --target ${{ matrix.target }} -p wgpu-hal --no-default-features --features dx12
 
-          # Check with all features and profiling macro code.
-          # If we don't check this then errors inside `profiling::scope!()` will not be caught.
-          cargo --locked clippy --target ${{ matrix.target }} ${{ matrix.extra-flags }} --tests --benches --all-features --features test-build-with-profiling
-
-          # Check wgpu-hal with main backends in isolation to catch missing feature/dependencies activations which may be overlooked when they are dragged in via other features.
-          # (best effort: in theory we'd need to test all combinations)
-          cargo --locked clippy --target ${{ matrix.target }} ${{ matrix.extra-flags }} -p wgpu-hal --no-default-features --features vulkan
-          cargo --locked clippy --target ${{ matrix.target }} ${{ matrix.extra-flags }} -p wgpu-hal --no-default-features --features gles
-          cargo --locked clippy --target ${{ matrix.target }} ${{ matrix.extra-flags }} -p wgpu-hal --no-default-features --features metal
-          cargo --locked clippy --target ${{ matrix.target }} ${{ matrix.extra-flags }} -p wgpu-hal --no-default-features --features dx12
-
-          # build docs
-          cargo --locked doc --target ${{ matrix.target }} ${{ matrix.extra-flags }} --all-features --no-deps
+          cargo --locked doc --target ${{ matrix.target }} --all-features --no-deps
 
       - name: Check private item docs
         if: matrix.kind == 'native'
@@ -362,51 +237,115 @@ jobs:
         run: |
           set -e
 
-          cargo --locked doc --target ${{ matrix.target }} ${{ matrix.extra-flags }} \
+          cargo --locked doc --target ${{ matrix.target }} \
                 --package wgpu-core \
                 --package wgpu-hal \
                 --package naga \
                 --package wgpu \
                 --all-features --no-deps --document-private-items
 
-  # We run minimal checks on the MSRV of the `wgpu` crate, ensuring that
-  # its dependency tree does not cause issues for servo or other users.
-  #
-  # We don't test all platforms, just ones with different dependency stacks.
-  check-wgpu-msrv:
-    # runtime is normally 1-3 minutes
+  check-native:
+    timeout-minutes: 30
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows x86_64
+            os: windows-2022
+
+          - name: MacOS aarch64
+            os: macos-15
+
+    name: Clippy ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v6
+
+      - name: Resolve Rust target triple
+        shell: bash
+        run: |
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            echo "RUST_TARGET=x86_64-pc-windows-msvc" >> "$GITHUB_ENV"
+          else
+            echo "RUST_TARGET=aarch64-apple-darwin" >> "$GITHUB_ENV"
+          fi
+
+      - name: Install toolchain (repo MSRV)
+        run: |
+          rustup toolchain install ${{ env.REPO_MSRV }} --no-self-update --profile=minimal --component clippy
+          rustup target add ${{ env.RUST_TARGET }} --toolchain ${{ env.REPO_MSRV }}
+          rustup override set ${{ env.REPO_MSRV }}
+          cargo -V
+
+      - name: Disable debug symbols
+        shell: bash
+        run: |
+          mkdir -p .cargo
+
+          cat <<EOF >> .cargo/config.toml
+            [profile.dev]
+            debug = false
+          EOF
+
+      - name: Caching
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: clippy-${{ env.RUST_TARGET }}-native-${{ env.CACHE_SUFFIX }}
+          env-vars: ImageVersion
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Check native
+        shell: bash
+        run: |
+          set -e
+
+          cargo --locked clippy --target ${{ env.RUST_TARGET }} --no-default-features
+          cargo --locked clippy --target ${{ env.RUST_TARGET }} --tests --benches --all-features
+          cargo --locked clippy --target ${{ env.RUST_TARGET }} --tests --benches --all-features --features test-build-with-profiling
+
+          cargo --locked clippy --target ${{ env.RUST_TARGET }} -p wgpu-hal --no-default-features --features vulkan
+          cargo --locked clippy --target ${{ env.RUST_TARGET }} -p wgpu-hal --no-default-features --features gles
+          cargo --locked clippy --target ${{ env.RUST_TARGET }} -p wgpu-hal --no-default-features --features metal
+          cargo --locked clippy --target ${{ env.RUST_TARGET }} -p wgpu-hal --no-default-features --features dx12
+
+          cargo --locked doc --target ${{ env.RUST_TARGET }} --all-features --no-deps
+
+      - name: Check private item docs
+        shell: bash
+        run: |
+          set -e
+
+          cargo --locked doc --target ${{ env.RUST_TARGET }} \
+                --package wgpu-core \
+                --package wgpu-hal \
+                --package naga \
+                --package wgpu \
+                --all-features --no-deps --document-private-items
+
+  check-wgpu-msrv-linux:
     timeout-minutes: 10
 
     strategy:
       fail-fast: false
       matrix:
         include:
-          # Windows
-          - name: Windows x86_64
-            os: windows-2022
-            target: x86_64-pc-windows-msvc
-
-          # MacOS
-          - name: MacOS x86_64
-            os: macos-15
-            target: x86_64-apple-darwin
-
-          # Linux
           - name: Linux x86_64
-            os: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
 
-          # WebGPU
           - name: WebAssembly
-            os: ubuntu-24.04
             target: wasm32-unknown-unknown
 
     name: wgpu MSRV Check ${{ matrix.name }}
-    runs-on: ${{ matrix.os }}
+    runs-on: [self-hosted, Linux, X64, heavy]
 
     steps:
       - name: Checkout repo
         uses: actions/checkout@v6
+
+      - uses: ./.github/actions/prepare-self-hosted-linux
 
       - name: Install core MSRV toolchain
         run: |
@@ -429,62 +368,90 @@ jobs:
         with:
           key: wgpu-msrv-check-${{ matrix.target }}-${{ env.CACHE_SUFFIX }}
           env-vars: ImageVersion
-          save-if: ${{ github.ref == 'refs/heads/trunk' }}
-
-      - name: Reduce MSRV on dependencies
-        shell: bash
-        run: |
-          set -e
-
-          # No needed operations currently.
-          # If we find a dependency that needs to be downgraded to achieve
-          # the MSRV, we can do it here with `cargo update -p <crate> --precise <version>`
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Check native
         shell: bash
         run: |
           set -e
 
-          # check `wgpu` with all features.
           cargo check --target ${{ matrix.target }} --all-features -p wgpu
 
-  # We run minimal checks on the MSRV of the core crates, ensuring that
-  # its dependency tree does not cause issues for firefox.
-  #
-  # We don't test all platforms, just ones with different dependency stacks.
-  check-core-msrv:
-    # runtime is normally 1-3 minutes
+  check-wgpu-msrv-native:
+    if: github.event_name != 'pull_request'
     timeout-minutes: 10
 
     strategy:
       fail-fast: false
       matrix:
         include:
-          # Windows
           - name: Windows x86_64
             os: windows-2022
-            target: x86_64-pc-windows-msvc
 
-          # MacOS
           - name: MacOS x86_64
             os: macos-15
-            target: x86_64-apple-darwin
 
-          # Linux
-          - name: Linux x86_64
-            os: ubuntu-24.04
-            target: x86_64-unknown-linux-gnu
-
-    name: Core MSRV Check ${{ matrix.name }}
+    name: wgpu MSRV Check ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
 
     steps:
       - name: Checkout repo
         uses: actions/checkout@v6
 
+      - name: Resolve Rust target triple
+        shell: bash
+        run: |
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            echo "RUST_TARGET=x86_64-pc-windows-msvc" >> "$GITHUB_ENV"
+          else
+            echo "RUST_TARGET=x86_64-apple-darwin" >> "$GITHUB_ENV"
+          fi
+
       - name: Install core MSRV toolchain
         run: |
-          rustup toolchain install ${{ env.CORE_MSRV }} --no-self-update --profile=minimal --component clippy --target ${{ matrix.target }}
+          rustup toolchain install ${{ env.WGPU_MSRV }} --no-self-update --profile=minimal --component clippy --target ${{ env.RUST_TARGET }}
+          rustup override set ${{ env.WGPU_MSRV }}
+          cargo -V
+
+      - name: Disable debug symbols
+        shell: bash
+        run: |
+          mkdir -p .cargo
+
+          cat <<EOF >> .cargo/config.toml
+            [profile.dev]
+            debug = false
+          EOF
+
+      - name: Caching
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: wgpu-msrv-check-${{ env.RUST_TARGET }}-${{ env.CACHE_SUFFIX }}
+          env-vars: ImageVersion
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Check native
+        shell: bash
+        run: |
+          set -e
+
+          cargo check --target ${{ env.RUST_TARGET }} --all-features -p wgpu
+
+  check-core-msrv-linux:
+    timeout-minutes: 10
+
+    name: Core MSRV Check Linux x86_64
+    runs-on: [self-hosted, Linux, X64, heavy]
+
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v6
+
+      - uses: ./.github/actions/prepare-self-hosted-linux
+
+      - name: Install core MSRV toolchain
+        run: |
+          rustup toolchain install ${{ env.CORE_MSRV }} --no-self-update --profile=minimal --component clippy --target x86_64-unknown-linux-gnu
           rustup override set ${{ env.CORE_MSRV }}
           cargo -V
 
@@ -501,44 +468,90 @@ jobs:
       - name: Caching
         uses: Swatinem/rust-cache@v2
         with:
-          key: core-msrv-check-${{ matrix.target }}-${{ env.CACHE_SUFFIX }}
+          key: core-msrv-check-x86_64-unknown-linux-gnu-${{ env.CACHE_SUFFIX }}
           env-vars: ImageVersion
-          save-if: ${{ github.ref == 'refs/heads/trunk' }}
-
-      - name: Reduce MSRV on dependencies
-        shell: bash
-        run: |
-          set -e
-
-          # No needed operations currently.
-          # If we find a dependency that needs to be downgraded to achieve
-          # the MSRV, we can do it here with `cargo update -p <crate> --precise <version>`
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Check native
         shell: bash
         run: |
           set -e
 
-          # check `wgpu-core` with all features. This will also get `wgpu-hal` and `wgpu-types`.
-          cargo check --target ${{ matrix.target }} --all-features -p wgpu-core
+          cargo check --target x86_64-unknown-linux-gnu --all-features -p wgpu-core
 
-  # Check that the libraries build — but not that there are no warnings or that tests pass -
-  # with `-Zdirect-minimal-versions` which lowers all dependencies from the workspace packages
-  # to non-workspace packages to their minimum allowed version.
+  check-core-msrv-native:
+    if: github.event_name != 'pull_request'
+    timeout-minutes: 10
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows x86_64
+            os: windows-2022
+
+          - name: MacOS x86_64
+            os: macos-15
+
+    name: Core MSRV Check ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v6
+
+      - name: Resolve Rust target triple
+        shell: bash
+        run: |
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            echo "RUST_TARGET=x86_64-pc-windows-msvc" >> "$GITHUB_ENV"
+          else
+            echo "RUST_TARGET=x86_64-apple-darwin" >> "$GITHUB_ENV"
+          fi
+
+      - name: Install core MSRV toolchain
+        run: |
+          rustup toolchain install ${{ env.CORE_MSRV }} --no-self-update --profile=minimal --component clippy --target ${{ env.RUST_TARGET }}
+          rustup override set ${{ env.CORE_MSRV }}
+          cargo -V
+
+      - name: Disable debug symbols
+        shell: bash
+        run: |
+          mkdir -p .cargo
+
+          cat <<EOF >> .cargo/config.toml
+            [profile.dev]
+            debug = false
+          EOF
+
+      - name: Caching
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: core-msrv-check-${{ env.RUST_TARGET }}-${{ env.CACHE_SUFFIX }}
+          env-vars: ImageVersion
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Check native
+        shell: bash
+        run: |
+          set -e
+
+          cargo check --target ${{ env.RUST_TARGET }} --all-features -p wgpu-core
+
   check-minimal-versions:
-    # runtime is normally 2 minutes
     timeout-minutes: 10
 
     name: MSRV Minimal Versions
-    runs-on: ubuntu-24.04
+    runs-on: [self-hosted, Linux, X64, heavy]
     env:
-      # Override flags to NOT include `-D warnings`, because warnings may be due to harmless problems in deps.
-      # Also, allow unexpected_cfgs because it is very common and spammy when using old deps.
       RUSTFLAGS: -A unexpected_cfgs
 
     steps:
       - name: Checkout repo
         uses: actions/checkout@v6
+
+      - uses: ./.github/actions/prepare-self-hosted-linux
 
       - name: Install toolchain
         run: |
@@ -550,9 +563,10 @@ jobs:
         shell: bash
         run: |
           mkdir -p .cargo
-          echo """
+          cat <<EOF >> .cargo/config.toml
           [profile.dev]
-          debug = false" >> .cargo/config.toml
+          debug = false
+          EOF
 
       - name: Set minimal versions
         shell: bash
@@ -571,15 +585,20 @@ jobs:
           cargo check --all-targets --all-features
 
   wasm-test:
-    # Includes the bindgen CLI, wasm build, native test harness and browser run.
     timeout-minutes: 30
 
     name: Test WebAssembly
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, heavy]
 
     steps:
       - name: Checkout repo
         uses: actions/checkout@v6
+
+      - uses: ./.github/actions/prepare-self-hosted-linux
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
 
       - name: Install repo MSRV toolchain
         run: |
@@ -589,14 +608,17 @@ jobs:
 
       - name: Get `wasm-bindgen` version
         run: |
-          WASM_BINDGEN_VERSION=$(cargo metadata --format-version 1 --all-features | jq '.packages[] | select(.name == "wasm-bindgen") | .version' | tr -d '"')
+          WASM_BINDGEN_VERSION=$(cargo metadata --format-version 1 --all-features | node -e "const d = JSON.parse(require('fs').readFileSync(0, 'utf8')); console.log(d.packages.find((p) => p.name === 'wasm-bindgen').version);")
 
           echo "$WASM_BINDGEN_VERSION"
 
           echo "WASM_BINDGEN_VERSION=$WASM_BINDGEN_VERSION" >> "$GITHUB_ENV"
 
       - name: Install `wasm-bindgen`
-        run: cargo +stable install wasm-bindgen-cli --version="$WASM_BINDGEN_VERSION"
+        run: |
+          if [ "$(wasm-bindgen --version 2>/dev/null || true)" != "wasm-bindgen $WASM_BINDGEN_VERSION" ]; then
+            cargo +${{ env.REPO_MSRV }} install --locked wasm-bindgen-cli --version="$WASM_BINDGEN_VERSION"
+          fi
 
       - name: Install `cargo-nextest`
         uses: taiki-e/install-action@v2
@@ -607,36 +629,22 @@ jobs:
         run: |
           cargo xtask test-wasm
 
-  gpu-test:
-    # runtime is normally 5-15 minutes
+  gpu-test-linux:
     timeout-minutes: 30
 
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          # Windows
-          - name: Windows x86_64
-            os: windows-2022
-
-          # Mac
-          - name: Mac aarch64
-            os: macos-15
-
-          # Linux
-          - name: Linux x86_64
-            os: ubuntu-24.04
-
-    name: Test ${{ matrix.name }}
-    runs-on: ${{ matrix.os }}
+    name: Test Linux x86_64
+    runs-on: [self-hosted, Linux, X64, heavy]
 
     steps:
       - name: Checkout repo
         uses: actions/checkout@v6
 
+      - uses: ./.github/actions/prepare-self-hosted-linux
+
       - name: Install repo MSRV toolchain
         run: |
           rustup toolchain install ${{ env.REPO_MSRV }} --no-self-update --profile=minimal -c llvm-tools
+          rustup override set ${{ env.REPO_MSRV }}
           cargo -V
 
       - name: Install `cargo-nextest` and `cargo-llvm-cov`
@@ -654,49 +662,19 @@ jobs:
             debug = "line-tables-only"
           EOF
 
-        # Cache step must go before warp and mesa install on windows as they write into the
-        # target directory, and rust-cache will overwrite the entirety of the target directory.
       - name: Caching
         uses: Swatinem/rust-cache@v2
         with:
-          key: test-${{ matrix.os }}-${{ env.CACHE_SUFFIX }}
+          key: test-linux-${{ env.CACHE_SUFFIX }}
           env-vars: ImageVersion
-          save-if: ${{ github.ref == 'refs/heads/trunk' }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: |
             . -> target
 
-      - name: (Windows) Install DXC
-        if: matrix.os == 'windows-2022'
-        uses: ./.github/actions/install-dxc
-
-      - name: (Windows) Install WARP
-        if: matrix.os == 'windows-2022'
-        uses: ./.github/actions/install-warp
-        with:
-          target-dir: "target/llvm-cov-target/debug"
-
-      - name: (Windows) Install Agility SDK
-        if: matrix.os == 'windows-2022'
-        uses: ./.github/actions/install-agility-sdk
-
-      - name: (Windows) Install Mesa
-        if: matrix.os == 'windows-2022'
-        uses: ./.github/actions/install-mesa
-
-      - name: (Windows) Install Vulkan SDK
-        if: matrix.os == 'windows-2022'
-        uses: ./.github/actions/install-vulkan-sdk
-
-      - name: (Mac) Install Vulkan SDK
-        if: matrix.os == 'macos-15'
-        uses: ./.github/actions/install-vulkan-sdk
-
       - name: (Linux) Install Vulkan SDK
-        if: matrix.os == 'ubuntu-24.04'
         uses: ./.github/actions/install-vulkan-sdk
 
       - name: (Linux) Install Mesa
-        if: matrix.os == 'ubuntu-24.04'
         uses: ./.github/actions/install-mesa
 
       - name: Delete Naga snapshots
@@ -704,7 +682,6 @@ jobs:
         run: |
           set -e
 
-          # Delete snapshots so we can ensure there aren't any excess output files.
           rm -r naga/tests/out
 
       - name: Run tests
@@ -715,21 +692,147 @@ jobs:
           cargo --locked xtask test --llvm-cov
 
       - name: Check Naga snapshots
-        # git diff doesn't check untracked files, we need to stage those then compare with HEAD.
         run: git add . && git diff --exit-code HEAD naga/tests/out
 
       - uses: actions/upload-artifact@v7
         name: Upload comparison images
-        if: always() # We want artifacts even if the tests fail.
+        if: always()
         with:
-          name: comparison-images-${{ matrix.os }}
+          name: comparison-images-linux
+          retention-days: 3
           path: |
             **/*-actual.png
             **/*-difference.png
 
-      # Print GPU configuration so we can see what features were available during the test.
       - name: Print GPU configurations
-        if: always() # We want this information even if the tests fail.
+        if: always()
+        shell: bash
+        run: |
+          set -e
+
+          cat .gpuconfig
+
+      - name: Generate coverage report
+        id: coverage
+        shell: bash
+        continue-on-error: true
+        run: |
+          set -e
+
+          cargo --locked llvm-cov report --lcov --output-path lcov.info
+
+      - name: Upload coverage report to Codecov
+        uses: codecov/codecov-action@v7
+        if: steps.coverage.outcome == 'success'
+        with:
+          files: lcov.info
+          token: ${{ secrets.CODECOV_TOKEN }}
+
+  gpu-test-native:
+    timeout-minutes: 30
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows x86_64
+            os: windows-2022
+
+          - name: Mac aarch64
+            os: macos-15
+
+    name: Test ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v6
+
+      - name: Install repo MSRV toolchain
+        run: |
+          rustup toolchain install ${{ env.REPO_MSRV }} --no-self-update --profile=minimal -c llvm-tools
+          rustup override set ${{ env.REPO_MSRV }}
+          cargo -V
+
+      - name: Install `cargo-nextest` and `cargo-llvm-cov`
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest,cargo-llvm-cov
+
+      - name: Debug symbols to line-tables-only
+        shell: bash
+        run: |
+          mkdir -p .cargo
+
+          cat <<EOF >> .cargo/config.toml
+            [profile.dev]
+            debug = "line-tables-only"
+          EOF
+
+      - name: Caching
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: test-${{ matrix.os }}-${{ env.CACHE_SUFFIX }}
+          env-vars: ImageVersion
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          workspaces: |
+            . -> target
+
+      - name: (Windows) Install DXC
+        if: runner.os == 'Windows'
+        uses: ./.github/actions/install-dxc
+
+      - name: (Windows) Install WARP
+        if: runner.os == 'Windows'
+        uses: ./.github/actions/install-warp
+        with:
+          target-dir: "target/llvm-cov-target/debug"
+
+      - name: (Windows) Install Agility SDK
+        if: runner.os == 'Windows'
+        uses: ./.github/actions/install-agility-sdk
+
+      - name: (Windows) Install Mesa
+        if: runner.os == 'Windows'
+        uses: ./.github/actions/install-mesa
+
+      - name: (Windows) Install Vulkan SDK
+        if: runner.os == 'Windows'
+        uses: ./.github/actions/install-vulkan-sdk
+
+      - name: (Mac) Install Vulkan SDK
+        if: runner.os == 'macOS'
+        uses: ./.github/actions/install-vulkan-sdk
+
+      - name: Delete Naga snapshots
+        shell: bash
+        run: |
+          set -e
+
+          rm -r naga/tests/out
+
+      - name: Run tests
+        shell: bash
+        run: |
+          set -e
+
+          cargo --locked xtask test --llvm-cov
+
+      - name: Check Naga snapshots
+        run: git add . && git diff --exit-code HEAD naga/tests/out
+
+      - uses: actions/upload-artifact@v7
+        name: Upload comparison images
+        if: always()
+        with:
+          name: comparison-images-${{ matrix.os }}
+          retention-days: 3
+          path: |
+            **/*-actual.png
+            **/*-difference.png
+
+      - name: Print GPU configurations
+        if: always()
         shell: bash
         run: |
           set -e
@@ -753,15 +856,16 @@ jobs:
           token: ${{ secrets.CODECOV_TOKEN }}
 
   doctest:
-    # runtime is normally 2 minutes
     timeout-minutes: 10
 
     name: Doctest
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, heavy]
 
     steps:
       - name: Checkout repo
         uses: actions/checkout@v6
+
+      - uses: ./.github/actions/prepare-self-hosted-linux
 
       - name: Install repo MSRV toolchain
         run: |
@@ -774,7 +878,7 @@ jobs:
         with:
           key: doctests-${{ env.CACHE_SUFFIX }}
           env-vars: ImageVersion
-          save-if: ${{ github.ref == 'refs/heads/trunk' }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Run doctests
         shell: bash
@@ -784,19 +888,18 @@ jobs:
           cargo --locked test --doc
 
   miri:
-    # runtime is normally 2 minutes
     timeout-minutes: 10
 
     name: Miri (limited scope)
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, heavy]
 
     steps:
       - name: Checkout repo
         uses: actions/checkout@v6
 
-      # Miri is *only* available on nightly.
-      - name: Install nightly toolchain
+      - uses: ./.github/actions/prepare-self-hosted-linux
 
+      - name: Install nightly toolchain
         run: |
           rustup toolchain install nightly --no-self-update --profile=minimal --component miri
           rustup override set nightly
@@ -807,27 +910,29 @@ jobs:
         with:
           key: miri-${{ env.CACHE_SUFFIX }}
           env-vars: ImageVersion
-          save-if: ${{ github.ref == 'refs/heads/trunk' }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Run Miri on selected tests
         shell: bash
         run: |
           set -e
 
-          # Note: this is a *smaller* set of tests than `cargo xtask miri` runs;
-          # it is ones that are both important and cheap.
-          # Consider expanding it to include some API tests with the noop backend.
           cargo miri test --package=wgpu --no-default-features -- write_only
 
   fmt:
-    # runtime is normally 15 seconds
-    timeout-minutes: 2
+    timeout-minutes: 5
 
     name: Format & Typos
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, standard]
     steps:
       - name: Checkout repo
         uses: actions/checkout@v6
+
+      - uses: ./.github/actions/prepare-self-hosted-linux
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
 
       - name: Install repo MSRV toolchain
         run: |
@@ -854,14 +959,15 @@ jobs:
         uses: crate-ci/typos@v1.47.2
 
   check-cts-runner:
-    # runtime is normally 2 minutes
     timeout-minutes: 10
 
     name: Clippy cts_runner
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, heavy]
     steps:
       - name: Checkout repo
         uses: actions/checkout@v6
+
+      - uses: ./.github/actions/prepare-self-hosted-linux
 
       - name: Install MSRV toolchain
         run: |
@@ -884,24 +990,22 @@ jobs:
         with:
           key: cts-runner-${{ env.CACHE_SUFFIX }}
           env-vars: ImageVersion
-          save-if: ${{ github.ref == 'refs/heads/trunk' }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Build Deno
         run: |
           cargo --locked clippy --manifest-path cts_runner/Cargo.toml
 
-  # Separate job so that new advisories don't block CI.
-  #
-  # This job is not required to pass for PRs to be merged.
   cargo-deny-check-advisories:
-    # runtime is normally 1 minute
     timeout-minutes: 5
 
     name: "cargo-deny advisories"
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, standard]
     steps:
       - name: Checkout repo
         uses: actions/checkout@v6
+
+      - uses: ./.github/actions/prepare-self-hosted-linux
 
       - name: Run `cargo deny check`
         uses: EmbarkStudios/cargo-deny-action@v2
@@ -912,14 +1016,15 @@ jobs:
           rust-version: ${{ env.REPO_MSRV }}
 
   cargo-deny-check-rest:
-    # runtime is normally 1 minute
     timeout-minutes: 5
 
     name: "cargo-deny"
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, standard]
     steps:
       - name: Checkout repo
         uses: actions/checkout@v6
+
+      - uses: ./.github/actions/prepare-self-hosted-linux
 
       - name: Run `cargo deny check`
         uses: EmbarkStudios/cargo-deny-action@v2

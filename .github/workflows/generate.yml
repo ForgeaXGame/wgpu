@@ -2,38 +2,37 @@ name: cargo-generate
 
 on:
   push:
-    branches-ignore: [
-        # Renovate branches are always PRs, so they will be covered
-        # by the pull_request event.
-        "renovate/**",
-        # Branches with the `gh-readonly-queue` prefix are used by the
-        # merge queue, so they are already covered by the `merge_group` event.
-        "gh-readonly-queue/**",
-      ]
+    branches: [main]
+    paths:
+      - "examples/standalone/**"
+      - "wgpu/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/generate.yml"
   pull_request:
+    paths:
+      - "examples/standalone/**"
+      - "wgpu/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/generate.yml"
   merge_group:
+  workflow_dispatch:
 
 env:
-  #
-  # Dependency versioning
-  #
-
   # This is the MSRV used by `wgpu` itself.
   WGPU_MSRV: "1.87"
   RUSTFLAGS: -D warnings
 
-# Every time a PR is pushed to, cancel any previous jobs. This
-# makes us behave nicer to github and get faster turnaround times
-# on PRs that are pushed to multiple times in rapid succession.
 concurrency:
-  group: ${{github.workflow}}-${{github.ref}}
-  cancel-in-progress: ${{github.event_name == 'pull_request'}}
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   cargo-generate:
-    timeout-minutes: 5
+    timeout-minutes: 10
 
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, heavy]
 
     strategy:
       fail-fast: false
@@ -50,6 +49,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@v6
+
+      - uses: ./.github/actions/prepare-self-hosted-linux
 
       # We can't rely on an override here, as that would only set
       # the toolchain for the current directory, not the newly generated project.
@@ -73,7 +74,7 @@ jobs:
         with:
           key: cargo-generate-${{ matrix.name }}
           env-vars: ImageVersion
-          save-if: ${{ github.ref == 'refs/heads/trunk' }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install `cargo-generate`
         uses: taiki-e/install-action@v2
@@ -82,14 +83,16 @@ jobs:
 
       - name: Run `cargo-generate`
         run: |
-          cd ..
-          cargo generate --path wgpu --name ${{ matrix.name }} ${{ matrix.path }}
+          gen_root="$RUNNER_TEMP/wgpu-generate-${{ matrix.name }}"
+          rm -rf "$gen_root"
+          mkdir -p "$gen_root"
+          cargo generate --path "$GITHUB_WORKSPACE" --destination "$gen_root" --name ${{ matrix.name }} ${{ matrix.path }}
 
       - name: Check generated files
         run: |
-          cd ../${{ matrix.name }}/
+          cd "$RUNNER_TEMP/wgpu-generate-${{ matrix.name }}/${{ matrix.name }}"
           cat <<EOF >> Cargo.toml
             [patch.crates-io]
-            wgpu = { path = "../wgpu/wgpu" }
+            wgpu = { path = "$GITHUB_WORKSPACE/wgpu" }
           EOF
           cargo +${{ env.WGPU_MSRV }} check

@@ -1,0 +1,54 @@
+{
+  "version": 1,
+  "allowHosted": [
+    {
+      "workflow": ".github/workflows/ci.yml",
+      "job": "check-native",
+      "runners": ["windows-2022", "macos-15"],
+      "events": ["pull_request", "push", "merge_group", "workflow_dispatch"],
+      "reason": "Verifies Windows x86_64 (DX12) and macOS aarch64 (Metal) compilation, feature isolation, and docs; no self-hosted Windows/macOS runner pool exists."
+    },
+    {
+      "workflow": ".github/workflows/ci.yml",
+      "job": "check-wgpu-msrv-native",
+      "runners": ["windows-2022", "macos-15"],
+      "events": ["push", "merge_group", "workflow_dispatch"],
+      "reason": "Post-merge MSRV verification for Windows/macOS dependency stacks; skipped on PRs."
+    },
+    {
+      "workflow": ".github/workflows/ci.yml",
+      "job": "check-core-msrv-native",
+      "runners": ["windows-2022", "macos-15"],
+      "events": ["push", "merge_group", "workflow_dispatch"],
+      "reason": "Post-merge core MSRV verification for Windows/macOS dependency stacks; skipped on PRs."
+    },
+    {
+      "workflow": ".github/workflows/ci.yml",
+      "job": "gpu-test-native",
+      "runners": ["windows-2022", "macos-15"],
+      "events": ["pull_request", "push", "merge_group", "workflow_dispatch"],
+      "reason": "Runs real DX12/WARP and Apple Silicon Metal GPU test suites and Naga snapshot checks; no self-hosted Windows/macOS runner pool exists."
+    },
+    {
+      "workflow": ".github/workflows/shaders.yml",
+      "job": "naga-validate-windows",
+      "runners": ["windows-latest"],
+      "events": ["pull_request", "push", "merge_group", "workflow_dispatch"],
+      "reason": "Runs Windows DXC/FXC HLSL validation when naga/** changes; no self-hosted Windows runner pool exists."
+    },
+    {
+      "workflow": ".github/workflows/shaders.yml",
+      "job": "naga-validate-macos",
+      "runners": ["macos-26"],
+      "events": ["pull_request", "push", "merge_group", "workflow_dispatch"],
+      "reason": "Runs macOS Metal toolchain MSL validation when naga/** changes; no self-hosted macOS runner pool exists."
+    },
+    {
+      "workflow": ".github/workflows/cts.yml",
+      "job": "cts-native",
+      "runners": ["windows-2022", "macos-15"],
+      "events": ["push", "merge_group", "workflow_dispatch"],
+      "reason": "Post-merge DX12 and Metal WebGPU CTS verification; PRs run full Linux Vulkan CTS plus DX12/Metal gpu-test."
+    }
+  ]
+}
