@@ -18,3 +18,11 @@ runs:
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
         fi
+        # Ensure XDG_RUNTIME_DIR is set on headless self-hosted runners so libwayland
+        # does not emit unexpected stderr lines that break strict stderr-diff tests.
+        if [ -z "${XDG_RUNTIME_DIR:-}" ]; then
+          xdg_dir="${RUNNER_TEMP}/xdg-runtime"
+          mkdir -p "$xdg_dir"
+          chmod 700 "$xdg_dir"
+          echo "XDG_RUNTIME_DIR=$xdg_dir" >> "$GITHUB_ENV"
+        fi
