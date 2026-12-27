@@ -39,9 +39,7 @@ jobs:
             filter: "!^webgpu:api,operation,|^webgpu:api,validation,"
 
     name: ${{ matrix.suite }} Linux x86_64
-    # Temporarily hosted on ubuntu-24.04: self-hosted Linux fleet is Ubuntu 22.04.3
-    # (glibc 2.35, no libLLVM.so.18.1), while prebuilt Mesa 25.2.7 requires GLIBC_2.38.
-    runs-on: ubuntu-24.04
+    runs-on: [self-hosted, Linux, X64, heavy]
 
     steps:
       - name: checkout repo

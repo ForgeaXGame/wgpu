@@ -14,32 +14,121 @@ inputs:
 runs:
   using: "composite"
   steps:
+    - name: (Linux) Detect OS tag for Mesa cache
+      id: detect-os
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        set -euo pipefail
+        if [ -r /etc/os-release ]; then
+          # shellcheck disable=SC1091
+          source /etc/os-release
+          os_tag="${ID:-linux}-${VERSION_ID:-unknown}"
+        else
+          os_tag="linux-unknown"
+        fi
+        echo "os_tag=$os_tag" >> "$GITHUB_OUTPUT"
+        echo "mesa_dir=$RUNNER_TEMP/mesa" >> "$GITHUB_OUTPUT"
+        echo "Detected OS tag: $os_tag"
+
+    - name: (Linux) Cache Mesa build
+      id: mesa-cache
+      if: runner.os == 'Linux'
+      uses: actions/cache@v4
+      with:
+        path: ${{ steps.detect-os.outputs.mesa_dir }}
+        key: wgpu-mesa-${{ inputs.version }}-${{ steps.detect-os.outputs.os_tag }}-x86_64-v1
+
     - name: (Linux) Install Mesa
       if: runner.os == 'Linux'
       shell: bash
       env:
         MESA_VERSION: ${{ inputs.version }}
         CI_BINARY_BUILD: ${{ inputs.ci-binary-build }}
+        MESA_DIR: ${{ steps.detect-os.outputs.mesa_dir }}
+        CACHE_HIT: ${{ steps.mesa-cache.outputs.cache-hit }}
       run: |
         set -euo pipefail
 
-        mesa_dir="$RUNNER_TEMP/mesa"
+        mesa_dir="$MESA_DIR"
         icd_file="$RUNNER_TEMP/icd.json"
-        rm -rf "$mesa_dir" "$icd_file" "$RUNNER_TEMP/mesa.tar.xz"
-        mkdir -p "$mesa_dir"
+        lvp_so="$mesa_dir/lib/x86_64-linux-gnu/libvulkan_lvp.so"
 
-        curl -L --retry 5 "https://github.com/gfx-rs/ci-build/releases/download/$CI_BINARY_BUILD/mesa-$MESA_VERSION-linux-x86_64.tar.xz" -o "$RUNNER_TEMP/mesa.tar.xz"
-        tar xpf "$RUNNER_TEMP/mesa.tar.xz" -C "$mesa_dir"
-        rm -f "$RUNNER_TEMP/mesa.tar.xz"
+        check_lvp() {
+          [ -f "$lvp_so" ] || return 1
+          local ldd_out
+          ldd_out="$(LD_LIBRARY_PATH="$mesa_dir/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" ldd "$lvp_so" 2>&1 || true)"
+          if echo "$ldd_out" | grep -qiE "not found|GLIBC_.*not found|version \`GLIBC_"; then
+            echo "libvulkan_lvp.so failed ldd check:"
+            echo "$ldd_out" | grep -iE "not found|GLIBC_" || true
+            return 1
+          fi
+          return 0
+        }
+
+        if [ "$CACHE_HIT" = "true" ] && check_lvp; then
+          echo "Reusing cached Mesa $MESA_VERSION at $mesa_dir"
+        else
+          rm -rf "$mesa_dir" "$icd_file" "$RUNNER_TEMP/mesa.tar.xz" "$RUNNER_TEMP/mesa-src"
+          mkdir -p "$mesa_dir"
+
+          echo "Attempting prebuilt Mesa $MESA_VERSION from gfx-rs/ci-build ($CI_BINARY_BUILD)..."
+          if curl -fL --retry 5 "https://github.com/gfx-rs/ci-build/releases/download/$CI_BINARY_BUILD/mesa-$MESA_VERSION-linux-x86_64.tar.xz" -o "$RUNNER_TEMP/mesa.tar.xz"; then
+            tar xpf "$RUNNER_TEMP/mesa.tar.xz" -C "$mesa_dir"
+            rm -f "$RUNNER_TEMP/mesa.tar.xz"
+          fi
+
+          if ! check_lvp; then
+            echo "Prebuilt Mesa is incompatible with host glibc/libraries; building Mesa $MESA_VERSION from source for this OS..."
+            cat /etc/os-release || true
+            rm -rf "$mesa_dir"
+            mkdir -p "$mesa_dir" "$RUNNER_TEMP/mesa-src"
+
+            sudo apt-get update -y -qq || sudo apt-get update -y -qq -o Dir::Etc::sourcelist="sources.list" -o Dir::Etc::sourceparts="-" -o APT::Get::List-Cleanup="0"
+            sudo apt-get install -y --no-install-recommends \
+              libdrm-dev byacc flex bison python3-mako python3-yaml python3-packaging \
+              python3-pip libelf-dev zlib1g-dev libzstd-dev libexpat1-dev \
+              llvm-15-dev cmake pkg-config ninja-build
+
+            python3 -m pip install --user --upgrade meson ninja
+            export PATH="$HOME/.local/bin:/usr/lib/llvm-15/bin:$PATH"
+            if command -v llvm-config-15 >/dev/null 2>&1; then
+              export LLVM_CONFIG="$(command -v llvm-config-15)"
+            fi
+
+            curl -fL --retry 5 "https://archive.mesa3d.org/mesa-${MESA_VERSION}.tar.xz" -o "$RUNNER_TEMP/mesa-src/mesa.tar.xz"
+            tar xf "$RUNNER_TEMP/mesa-src/mesa.tar.xz" -C "$RUNNER_TEMP/mesa-src"
+            rm -f "$RUNNER_TEMP/mesa-src/mesa.tar.xz"
+
+            cd "$RUNNER_TEMP/mesa-src/mesa-${MESA_VERSION}"
+            meson setup builddir/ \
+              --buildtype=release \
+              --prefix="$mesa_dir" \
+              --libdir=lib/x86_64-linux-gnu \
+              -Dgallium-drivers=llvmpipe \
+              -Dvulkan-drivers=swrast \
+              -Dplatforms= \
+              -Dglx=disabled \
+              -Dllvm=enabled
+            meson install -C builddir/
+            cd "$RUNNER_TEMP"
+            rm -rf "$RUNNER_TEMP/mesa-src"
+
+            echo "Verifying locally built libvulkan_lvp.so..."
+            if ! check_lvp; then
+              echo "::error::Locally built libvulkan_lvp.so failed ldd check"
+              exit 1
+            fi
+          fi
+        fi
 
         # The ICD provided by the mesa build is hardcoded to the build environment.
-        #
-        # We write out our own ICD file to point to the mesa vulkan
+        # We write out our own ICD file to point to the mesa vulkan library.
         cat <<- EOF > "$icd_file"
         {
           "ICD": {
               "api_version": "1.1.255",
-              "library_path": "$mesa_dir/lib/x86_64-linux-gnu/libvulkan_lvp.so"
+              "library_path": "$lvp_so"
           },
           "file_format_version": "1.0.0"
         }
@@ -47,14 +136,8 @@ runs:
 
         echo "VK_DRIVER_FILES=$icd_file" >> "$GITHUB_ENV"
         echo "VK_ICD_FILENAMES=$icd_file" >> "$GITHUB_ENV"
-        echo "LD_LIBRARY_PATH=$mesa_dir/lib/x86_64-linux-gnu/${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
+        echo "LD_LIBRARY_PATH=$mesa_dir/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
         echo "LIBGL_DRIVERS_PATH=$mesa_dir/lib/x86_64-linux-gnu/dri" >> "$GITHUB_ENV"
-
-        echo "--- Host OS release ---"
-        cat /etc/os-release || true
-        echo "--- ldd libvulkan_lvp.so (missing / GLIBC) ---"
-        LD_LIBRARY_PATH="$mesa_dir/lib/x86_64-linux-gnu/${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
-          ldd "$mesa_dir/lib/x86_64-linux-gnu/libvulkan_lvp.so" 2>&1 | grep -iE "not found|GLIBC" || true
 
     - name: (Windows) Install Mesa
       if: runner.os == 'Windows'
