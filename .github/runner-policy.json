@@ -44,6 +44,20 @@
       "reason": "Runs macOS Metal toolchain MSL validation when naga/** changes; no self-hosted macOS runner pool exists."
     },
     {
+      "workflow": ".github/workflows/ci.yml",
+      "job": "gpu-test-linux",
+      "runners": ["ubuntu-24.04"],
+      "events": ["pull_request", "push", "merge_group", "workflow_dispatch"],
+      "reason": "Temporarily requires ubuntu-24.04: self-hosted Linux fleet runs Ubuntu 22.04.3 LTS (glibc 2.35, no libLLVM.so.18.1), while gfx-rs/ci-build build26 Mesa 25.2.7 libvulkan_lvp.so hard-requires GLIBC_2.38 and libLLVM.so.18.1."
+    },
+    {
+      "workflow": ".github/workflows/cts.yml",
+      "job": "cts-linux",
+      "runners": ["ubuntu-24.04"],
+      "events": ["pull_request", "push", "merge_group", "workflow_dispatch"],
+      "reason": "Temporarily requires ubuntu-24.04: self-hosted Linux fleet runs Ubuntu 22.04.3 LTS (glibc 2.35, no libLLVM.so.18.1), while gfx-rs/ci-build build26 Mesa 25.2.7 libvulkan_lvp.so hard-requires GLIBC_2.38 and libLLVM.so.18.1."
+    },
+    {
       "workflow": ".github/workflows/cts.yml",
       "job": "cts-native",
       "runners": ["windows-2022", "macos-15"],
