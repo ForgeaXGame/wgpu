@@ -117,7 +117,7 @@ jobs:
       - name: Install Graphviz
         run: |
           if ! command -v dot >/dev/null 2>&1; then
-            sudo apt-get update -y -qq && sudo apt-get install -y graphviz
+            (sudo apt-get update -y -qq || sudo apt-get update -y -qq -o Dir::Etc::sourcelist="sources.list" -o Dir::Etc::sourceparts="-" -o APT::Get::List-Cleanup="0") && sudo apt-get install -y graphviz
           fi
 
       - name: Debug symbols to `line-tables-only`
