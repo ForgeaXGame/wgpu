@@ -26,3 +26,17 @@ runs:
           chmod 700 "$xdg_dir"
           echo "XDG_RUNTIME_DIR=$xdg_dir" >> "$GITHUB_ENV"
         fi
+        # Disable Tracy invariant TSC check on virtualized self-hosted runners
+        # so wgpu-benchmark can initialize without exiting with code 1.
+        echo "TRACY_NO_INVARIANT_CHECK=1" >> "$GITHUB_ENV"
+        # Disable stale pkgs.k8s.io apt sources whose expired GPG key breaks
+        # apt-get update (e.g. Playwright --with-deps on self-hosted Linux).
+        if command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null && [ -d /etc/apt/sources.list.d ]; then
+          for f in /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do
+            [ -f "$f" ] || continue
+            if grep -q 'pkgs\.k8s\.io' "$f" 2>/dev/null; then
+              sudo mv "$f" "${f}.disabled"
+              echo "Disabled stale apt source: $f -> ${f}.disabled"
+            fi
+          done
+        fi

@@ -46,8 +46,15 @@ runs:
         EOF
 
         echo "VK_DRIVER_FILES=$icd_file" >> "$GITHUB_ENV"
+        echo "VK_ICD_FILENAMES=$icd_file" >> "$GITHUB_ENV"
         echo "LD_LIBRARY_PATH=$mesa_dir/lib/x86_64-linux-gnu/${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
         echo "LIBGL_DRIVERS_PATH=$mesa_dir/lib/x86_64-linux-gnu/dri" >> "$GITHUB_ENV"
+
+        echo "--- Host OS release ---"
+        cat /etc/os-release || true
+        echo "--- ldd libvulkan_lvp.so (missing / GLIBC) ---"
+        LD_LIBRARY_PATH="$mesa_dir/lib/x86_64-linux-gnu/${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+          ldd "$mesa_dir/lib/x86_64-linux-gnu/libvulkan_lvp.so" 2>&1 | grep -iE "not found|GLIBC" || true
 
     - name: (Windows) Install Mesa
       if: runner.os == 'Windows'
