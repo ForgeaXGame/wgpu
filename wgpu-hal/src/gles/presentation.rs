@@ -118,6 +118,41 @@ pub(super) fn can_mirror(
     true
 }
 
+#[cfg(target_os = "android")]
+pub(super) fn classify(
+    desc: &crate::RenderPassDescriptor<super::QuerySet, super::TextureView>,
+) -> Use {
+    let is_window =
+        |view: &super::TextureView| matches!(view.inner, super::TextureInner::AndroidWindow(_));
+    if let [Some(color)] = desc.color_attachments {
+        if is_window(color.target.view)
+            && color.resolve_target.is_none()
+            && color.ops.contains(crate::AttachmentOps::STORE)
+            && desc.depth_stencil_attachment.is_none()
+            && desc.multiview_mask.is_none()
+            && desc.sample_count == 1
+            && desc.occlusion_query_set.is_none()
+        {
+            return if color.ops.contains(crate::AttachmentOps::LOAD_CLEAR) {
+                Use::Clear
+            } else {
+                Use::Load
+            };
+        }
+    }
+    if desc.color_attachments.iter().flatten().any(|color| {
+        is_window(color.target.view)
+            || color
+                .resolve_target
+                .as_ref()
+                .is_some_and(|r| is_window(r.view))
+    }) {
+        Use::Offscreen
+    } else {
+        Use::Unused
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -203,40 +238,5 @@ mod tests {
         assert!(!check("return extract(v);"));
         assert!(!check("atomicAdd(&counter, 1u); return vec4f(v.uv, 0, 1);"));
         assert!(!check("return vec4f(dpdy(v.uv), 0, 1);"));
-    }
-}
-
-#[cfg(target_os = "android")]
-pub(super) fn classify(
-    desc: &crate::RenderPassDescriptor<super::QuerySet, super::TextureView>,
-) -> Use {
-    let is_window =
-        |view: &super::TextureView| matches!(view.inner, super::TextureInner::AndroidWindow(_));
-    if let [Some(color)] = desc.color_attachments {
-        if is_window(color.target.view)
-            && color.resolve_target.is_none()
-            && color.ops.contains(crate::AttachmentOps::STORE)
-            && desc.depth_stencil_attachment.is_none()
-            && desc.multiview_mask.is_none()
-            && desc.sample_count == 1
-            && desc.occlusion_query_set.is_none()
-        {
-            return if color.ops.contains(crate::AttachmentOps::LOAD_CLEAR) {
-                Use::Clear
-            } else {
-                Use::Load
-            };
-        }
-    }
-    if desc.color_attachments.iter().flatten().any(|color| {
-        is_window(color.target.view)
-            || color
-                .resolve_target
-                .as_ref()
-                .is_some_and(|r| is_window(r.view))
-    }) {
-        Use::Offscreen
-    } else {
-        Use::Unused
     }
 }
