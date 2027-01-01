@@ -60,11 +60,52 @@ enum Index {
 
 pub(super) struct EpStructMember {
     pub(super) name: String,
+    pub(super) second_name: Option<String>,
     pub(super) ty: Handle<crate::Type>,
     // technically, this should always be `Some`
     // (we `debug_assert!` this in `write_interface_struct`)
     pub(super) binding: Option<crate::Binding>,
     pub(super) index: u32,
+}
+
+pub(super) fn clip_distances_array_len(module: &Module, ty: Handle<crate::Type>) -> Option<u32> {
+    match module.types[ty].inner {
+        TypeInner::Array {
+            size: crate::ArraySize::Constant(len),
+            ..
+        } => Some(len.get()),
+        _ => None,
+    }
+}
+
+pub(super) const fn clip_distance_hlsl_type(count: u32) -> &'static str {
+    match count {
+        1 => "float",
+        2 => "float2",
+        3 => "float3",
+        _ => "float4",
+    }
+}
+
+pub(super) fn write_clip_distances_pack<W: fmt::Write>(
+    out: &mut W,
+    base_expr: &str,
+    start: u32,
+    count: u32,
+) -> BackendResult {
+    if count == 1 {
+        write!(out, "{base_expr}[{start}]")?;
+    } else {
+        write!(out, "{}(", clip_distance_hlsl_type(count))?;
+        for i in 0..count {
+            if i != 0 {
+                write!(out, ", ")?;
+            }
+            write!(out, "{base_expr}[{}]", start + i)?;
+        }
+        write!(out, ")")?;
+    }
+    Ok(())
 }
 
 /// Structure contains information required for generating
@@ -701,7 +742,7 @@ impl<'a, W: fmt::Write> super::Writer<'a, W> {
         writeln!(self.out, " {{")?;
         let mut local_invocation_index_name = None;
         let mut subgroup_id_used = false;
-        for m in members.iter() {
+        for m in members.iter_mut() {
             // Sanity check that each IO member is a built-in or is assigned a
             // location. Also see note about nesting in `write_ep_input_struct`.
             debug_assert!(m.binding.is_some());
@@ -717,6 +758,34 @@ impl<'a, W: fmt::Write> super::Writer<'a, W> {
             }
 
             if is_subgroup_builtin_binding(&m.binding) {
+                continue;
+            }
+            if matches!(
+                m.binding,
+                Some(crate::Binding::BuiltIn(crate::BuiltIn::ClipDistances))
+            ) {
+                let len = clip_distances_array_len(module, m.ty).ok_or_else(|| {
+                    Error::Custom("clip_distances must be a constant-size float array".to_string())
+                })?;
+                let first_count = len.min(4);
+                writeln!(
+                    self.out,
+                    "{}{} {} : SV_ClipDistance0;",
+                    back::INDENT,
+                    clip_distance_hlsl_type(first_count),
+                    &m.name,
+                )?;
+                if len > 4 {
+                    let second_name = self.namer.call(&m.name);
+                    writeln!(
+                        self.out,
+                        "{}{} {} : SV_ClipDistance1;",
+                        back::INDENT,
+                        clip_distance_hlsl_type(len - 4),
+                        second_name,
+                    )?;
+                    m.second_name = Some(second_name);
+                }
                 continue;
             }
             write!(self.out, "{}", back::INDENT)?;
@@ -782,6 +851,7 @@ impl<'a, W: fmt::Write> super::Writer<'a, W> {
                         let index = fake_members.len() as u32;
                         fake_members.push(EpStructMember {
                             name,
+                            second_name: None,
                             ty: member.ty,
                             binding: member.binding.clone(),
                             index,
@@ -793,6 +863,7 @@ impl<'a, W: fmt::Write> super::Writer<'a, W> {
                     let index = fake_members.len() as u32;
                     fake_members.push(EpStructMember {
                         name: member_name,
+                        second_name: None,
                         ty: arg.ty,
                         binding: arg.binding.clone(),
                         index,
@@ -871,6 +942,7 @@ impl<'a, W: fmt::Write> super::Writer<'a, W> {
             let member_name = self.namer.call_or(&member.name, "member");
             fake_members.push(EpStructMember {
                 name: member_name,
+                second_name: None,
                 ty: member.ty,
                 binding: member.binding.clone(),
                 index: index as u32,
@@ -1512,7 +1584,15 @@ impl<'a, W: fmt::Write> super::Writer<'a, W> {
                 }
             }
 
-            self.write_semantic(&member.binding, shader_stage)?;
+            // Internal structs hold WGSL `array<f32, N>` directly for `clip_distances`; the
+            // HLSL `SV_ClipDistance0`/`SV_ClipDistance1` semantics live exclusively on the
+            // packed entry-point interface struct emitted by `write_interface_struct`.
+            if !matches!(
+                member.binding,
+                Some(crate::Binding::BuiltIn(crate::BuiltIn::ClipDistances))
+            ) {
+                self.write_semantic(&member.binding, shader_stage)?;
+            }
             writeln!(self.out, ";")?;
         }
 
@@ -2335,12 +2415,44 @@ impl<'a, W: fmt::Write> super::Writer<'a, W> {
                                 "{}const {} {} = {{ ",
                                 level, ep_output.ty_name, final_name,
                             )?;
-                            for (index, m) in ep_output.members.iter().enumerate() {
-                                if index != 0 {
+                            let mut first = true;
+                            for m in ep_output.members.iter() {
+                                if !first {
                                     write!(self.out, ", ")?;
                                 }
+                                first = false;
                                 let member_name = &self.names[&NameKey::StructMember(ty, m.index)];
-                                write!(self.out, "{variable_name}.{member_name}")?;
+                                if matches!(
+                                    m.binding,
+                                    Some(crate::Binding::BuiltIn(crate::BuiltIn::ClipDistances))
+                                ) {
+                                    let len = clip_distances_array_len(module, m.ty).ok_or_else(
+                                        || {
+                                            Error::Custom(
+                                                "clip_distances must be a constant-size float array"
+                                                    .to_string(),
+                                            )
+                                        },
+                                    )?;
+                                    let base_expr = format!("{variable_name}.{member_name}");
+                                    write_clip_distances_pack(
+                                        &mut self.out,
+                                        &base_expr,
+                                        0,
+                                        len.min(4),
+                                    )?;
+                                    if len > 4 {
+                                        write!(self.out, ", ")?;
+                                        write_clip_distances_pack(
+                                            &mut self.out,
+                                            &base_expr,
+                                            4,
+                                            len - 4,
+                                        )?;
+                                    }
+                                } else {
+                                    write!(self.out, "{variable_name}.{member_name}")?;
+                                }
                             }
                             writeln!(self.out, " }};")?;
                             final_name

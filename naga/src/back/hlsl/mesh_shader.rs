@@ -207,7 +207,49 @@ impl<W: fmt::Write> super::Writer<'_, W> {
                 for member in &io_interface.members {
                     let out_member_name = &member.name;
                     let in_member_name = &self.names[&NameKey::StructMember(ty, member.index)];
-                    writeln!(self.out, "{level}{out_var_name}[{index_name}].{out_member_name} = {item_name}.{in_member_name};",)?;
+                    if matches!(
+                        member.binding,
+                        Some(crate::Binding::BuiltIn(crate::BuiltIn::ClipDistances))
+                    ) {
+                        let len = super::writer::clip_distances_array_len(module, member.ty)
+                            .ok_or_else(|| {
+                                Error::Custom(
+                                    "clip_distances must be a constant-size float array"
+                                        .to_string(),
+                                )
+                            })?;
+                        let base_expr = alloc::format!("{item_name}.{in_member_name}");
+                        write!(
+                            self.out,
+                            "{level}{out_var_name}[{index_name}].{out_member_name} = ",
+                        )?;
+                        super::writer::write_clip_distances_pack(
+                            &mut self.out,
+                            &base_expr,
+                            0,
+                            len.min(4),
+                        )?;
+                        writeln!(self.out, ";")?;
+                        if len > 4 {
+                            let second_name = member.second_name.as_ref().unwrap();
+                            write!(
+                                self.out,
+                                "{level}{out_var_name}[{index_name}].{second_name} = ",
+                            )?;
+                            super::writer::write_clip_distances_pack(
+                                &mut self.out,
+                                &base_expr,
+                                4,
+                                len - 4,
+                            )?;
+                            writeln!(self.out, ";")?;
+                        }
+                    } else {
+                        writeln!(
+                            self.out,
+                            "{level}{out_var_name}[{index_name}].{out_member_name} = {item_name}.{in_member_name};",
+                        )?;
+                    }
                 }
                 if is_primitive {
                     let indices_member_name = get_var_member_name(
@@ -434,6 +476,7 @@ impl<W: fmt::Write> super::Writer<'_, W> {
             let member_name = self.namer.call_or(&member.name, "member");
             out_members.push(EpStructMember {
                 name: member_name,
+                second_name: None,
                 ty: member.ty,
                 binding: member.binding.clone(),
                 index: index as u32,
