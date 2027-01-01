@@ -687,6 +687,22 @@ impl Global {
     }
 }
 
+/// Returns whether `encode_compute_pass` may coalesce a compute pass directly into the
+/// currently open HAL command buffer without building `intermediate_trackers` and hoisting
+/// barriers into a pre-pass batch.
+///
+/// DX12 is intentionally excluded: coalescing in the open command list skips Pre-Pass batch
+/// barrier hoisting and interleaves per-dispatch `D3D12_RESOURCE_BARRIER_TYPE_UAV` barriers
+/// across `STORAGE_READ_WRITE` buffers between dispatches, causing serialized full-pipeline
+/// GPU flushes on NVIDIA DX12 drivers (~5 ms/frame on 4K compute-heavy scenes). Keeping DX12
+/// on the Pre-Pass hoisted path batches barriers once per pass while preserving Metal and
+/// Vulkan open-CB coalescing (and leaving `render.rs`, which already hoists pre-scope render
+/// pass barriers, unchanged).
+#[inline]
+fn compute_pass_can_coalesce_backend(backend: wgt::Backend) -> bool {
+    matches!(backend, wgt::Backend::Metal | wgt::Backend::Vulkan)
+}
+
 pub(super) fn encode_compute_pass(
     parent_state: &mut EncodingState<InnerCommandEncoder>,
     mut base: BasePass<ArcComputeCommand, Infallible>,
@@ -697,15 +713,13 @@ pub(super) fn encode_compute_pass(
     let device = parent_state.device;
 
     let is_metal = device.backend() == wgt::Backend::Metal;
-    let can_coalesce_backend = matches!(
-        device.backend(),
-        wgt::Backend::Metal | wgt::Backend::Dx12 | wgt::Backend::Vulkan
-    );
-    // On Metal, DX12, and Vulkan, compute passes without pass-level timestamp writes
+    let can_coalesce_backend = compute_pass_can_coalesce_backend(device.backend());
+    // On Metal and Vulkan, compute passes without pass-level timestamp writes
     // or pending discarded-texture references can record directly into the currently
     // open HAL command buffer: each dispatch updates `parent_state.tracker` directly
     // and emits any required HAL barriers inline before dispatching, eliminating
     // per-pass command-list splits, Pre Pass swaps, and intermediate Tracker allocations.
+    // DX12 stays on the Pre-Pass hoisted path (see `compute_pass_can_coalesce_backend`).
     // On Apple Silicon Metal (AGX), coalescing hardware ray-query passes (which bind
     // TLAS acceleration structures) into a large multi-pass MTLCommandBuffer causes
     // intermittent pass-selective ray misses and CDM/BIF0 recovery faults. Keep each
@@ -1823,5 +1837,22 @@ impl Global {
         });
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::compute_pass_can_coalesce_backend;
+
+    #[test]
+    fn compute_pass_coalesce_excludes_dx12_and_keeps_metal_vulkan() {
+        assert!(!compute_pass_can_coalesce_backend(wgt::Backend::Dx12));
+        assert!(compute_pass_can_coalesce_backend(wgt::Backend::Metal));
+        assert!(compute_pass_can_coalesce_backend(wgt::Backend::Vulkan));
+        assert!(!compute_pass_can_coalesce_backend(wgt::Backend::Gl));
+        assert!(!compute_pass_can_coalesce_backend(
+            wgt::Backend::BrowserWebGpu
+        ));
+        assert!(!compute_pass_can_coalesce_backend(wgt::Backend::Noop));
     }
 }
