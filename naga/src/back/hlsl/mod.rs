@@ -796,7 +796,7 @@ pub fn supported_capabilities() -> crate::valid::Capabilities {
         | Caps::STORAGE_TEXTURE_BINDING_ARRAY
         // No STORAGE_BUFFER_BINDING_ARRAY
         | Caps::ACCELERATION_STRUCTURE_BINDING_ARRAY
-        // No CLIP_DISTANCES
+        | Caps::CLIP_DISTANCES
         // No CULL_DISTANCE
         | Caps::STORAGE_TEXTURE_16BIT_NORM_FORMATS
         | Caps::MULTIVIEW
@@ -842,3 +842,6 @@ mod signature_order_tests;
 
 #[cfg(all(test, feature = "wgsl-in"))]
 mod ray_query_reinitialize_tests;
+
+#[cfg(all(test, feature = "wgsl-in"))]
+mod clip_distances_tests;
