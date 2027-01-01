@@ -1,10 +1,6 @@
 use alloc::{format, string::String, vec::Vec};
 
-fn translate_vertex(
-    source: &str,
-    model: super::ShaderModel,
-    frag_entry: Option<&str>,
-) -> String {
+fn translate_vertex(source: &str, model: super::ShaderModel, frag_entry: Option<&str>) -> String {
     let module = crate::front::wgsl::parse_str(source).expect("parse wgsl");
     let info = crate::valid::Validator::new(
         crate::valid::ValidationFlags::all(),
