@@ -445,6 +445,36 @@ impl Device {
         self.inner.as_webgpu_opt().map(|wd| &wd.inner)
     }
 
+    /// Creates a [`RenderPipeline`] asynchronously via browser `GPUDevice.createRenderPipelineAsync`.
+    /// Returns `None` when this device is not backed by browser WebGPU (for example, WebGL2).
+    #[cfg(webgpu)]
+    pub fn create_render_pipeline_async(
+        &self,
+        desc: &RenderPipelineDescriptor<'_>,
+    ) -> Option<impl core::future::Future<Output = Result<RenderPipeline, String>> + 'static> {
+        let wd = self.inner.as_webgpu_opt()?;
+        let fut = wd.create_render_pipeline_async(desc);
+        Some(async move { fut.await.map(|inner| RenderPipeline { inner }) })
+    }
+
+    /// Starts browser `GPUDevice.createRenderPipelineAsync` and delivers the settled
+    /// [`RenderPipeline`] or error message to `on_complete`. Returns `false` when this device
+    /// is not backed by browser WebGPU.
+    #[cfg(webgpu)]
+    pub fn create_render_pipeline_async_with_callback(
+        &self,
+        desc: &RenderPipelineDescriptor<'_>,
+        on_complete: impl FnOnce(Result<RenderPipeline, String>) + 'static,
+    ) -> bool {
+        let Some(wd) = self.inner.as_webgpu_opt() else {
+            return false;
+        };
+        wd.spawn_create_render_pipeline_async(desc, move |res| {
+            on_complete(res.map(|inner| RenderPipeline { inner }));
+        });
+        true
+    }
+
     /// Creates a new [`ExternalTexture`].
     #[must_use]
     pub fn create_external_texture(
