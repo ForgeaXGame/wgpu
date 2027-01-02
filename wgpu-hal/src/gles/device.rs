@@ -374,9 +374,9 @@ impl super::Device {
                 }
             };
 
-            #[cfg(target_os = "android")]
+            #[cfg(any(target_os = "android", webgl))]
             use naga::back::pipeline_constants::process_gles_overrides as process_overrides;
-            #[cfg(not(target_os = "android"))]
+            #[cfg(not(any(target_os = "android", webgl)))]
             use naga::back::pipeline_constants::process_overrides;
 
             let (module, info) = process_overrides(
@@ -1387,7 +1387,7 @@ impl crate::Device for super::Device {
         let mut num_storage_buffers = 0u8;
 
         let mut writer_flags = glsl::WriterFlags::ADJUST_COORDINATE_SPACE;
-        #[cfg(target_os = "android")]
+        #[cfg(any(target_os = "android", webgl))]
         writer_flags.insert(glsl::WriterFlags::DIRECT_UNIFORM_ARRAY_LOADS);
         if matches!(
             self.shared.shading_language_version,
